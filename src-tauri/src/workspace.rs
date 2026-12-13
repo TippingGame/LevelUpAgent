@@ -10,7 +10,7 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use walkdir::{DirEntry, WalkDir};
 
@@ -21,22 +21,31 @@ const MAX_SNAPSHOT_FILE_BYTES: u64 = 512 * 1024;
 const MAX_SNAPSHOT_TOTAL_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOT_FILES: usize = 20_000;
 const MAX_SCANNED_ENTRIES: usize = 40_000;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1200);
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Return a bounded content snapshot of a selected workspace.
 pub async fn snapshot(workspace: &str) -> Result<WorkspaceSnapshot, String> {
-    let root = std::fs::canonicalize(workspace)
-        .map_err(|error| format!("Workspace is unavailable: {error}"))?;
-    if !root.is_dir() {
-        return Err("The selected workspace is not a directory".to_owned());
-    }
-    tokio::task::spawn_blocking(move || snapshot_sync(root))
+    let workspace = PathBuf::from(workspace);
+    let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+    let worker = tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(workspace)
+            .map_err(|error| format!("Workspace is unavailable: {error}"))?;
+        if !root.is_dir() {
+            return Err("The selected workspace is not a directory".to_owned());
+        }
+        snapshot_sync(root, deadline)
+    });
+    tokio::time::timeout_at(deadline.into(), worker)
         .await
+        .map_err(|_| "Workspace snapshot timed out".to_owned())?
         .map_err(|error| format!("Workspace snapshot task failed: {error}"))?
 }
 
-fn snapshot_sync(root: PathBuf) -> Result<WorkspaceSnapshot, String> {
+fn snapshot_sync(root: PathBuf, deadline: Instant) -> Result<WorkspaceSnapshot, String> {
     let mut files = Vec::new();
     let mut remaining_content_bytes = MAX_SNAPSHOT_TOTAL_CONTENT_BYTES;
+    let mut remaining_read_bytes = MAX_READ_BYTES;
     let mut truncated = false;
     let mut entries_seen = 0_usize;
 
@@ -45,6 +54,9 @@ fn snapshot_sync(root: PathBuf) -> Result<WorkspaceSnapshot, String> {
         .into_iter()
         .filter_entry(visible_entry)
     {
+        if Instant::now() >= deadline {
+            return Err("Workspace snapshot timed out".to_owned());
+        }
         entries_seen += 1;
         if entries_seen > MAX_SCANNED_ENTRIES {
             truncated = true;
@@ -72,8 +84,17 @@ fn snapshot_sync(root: PathBuf) -> Result<WorkspaceSnapshot, String> {
             Ok(path) if !path.as_os_str().is_empty() => normalize_relative(path),
             _ => continue,
         };
-        match snapshot_file(&entry, &relative, &mut remaining_content_bytes) {
-            Ok(file) => files.push(file),
+        let file = snapshot_file(
+            &entry,
+            &relative,
+            &mut remaining_content_bytes,
+            &mut remaining_read_bytes,
+        );
+        match file {
+            Ok(Some(file)) => files.push(file),
+            // A partial inventory can misidentify unseen files as deleted.
+            // Let the caller omit change review for this turn and send normally.
+            Ok(None) => return Err("Workspace snapshot read limit reached".to_owned()),
             Err(_) => {
                 // If the entry itself disappears before metadata can be read,
                 // keep the snapshot explicitly partial rather than inventing
@@ -95,7 +116,8 @@ fn snapshot_file(
     entry: &DirEntry,
     relative: &str,
     remaining_content_bytes: &mut usize,
-) -> Result<WorkspaceFileSnapshot, String> {
+    remaining_read_bytes: &mut u64,
+) -> Result<Option<WorkspaceFileSnapshot>, String> {
     let path = entry.path();
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| format!("Could not inspect {relative}: {error}"))?;
@@ -123,14 +145,18 @@ fn snapshot_file(
         }
     } else if metadata.is_file() {
         if metadata.len() > MAX_SNAPSHOT_FILE_BYTES {
-            if hash_file(path, &mut hasher).is_err() {
-                mark_unreadable(&mut hasher, &mut content_truncated, &mut binary);
-            } else {
-                content_truncated = true;
-            }
+            // UE assets and archives can be many GiB. Size and modification
+            // time still identify ordinary edits without reading their bodies.
+            content_truncated = true;
         } else {
+            if metadata.len() > *remaining_read_bytes {
+                return Ok(None);
+            }
+            *remaining_read_bytes -= metadata.len();
             let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            match File::open(path).and_then(|mut file| file.read_to_end(&mut bytes)) {
+            match File::open(path)
+                .and_then(|file| file.take(metadata.len()).read_to_end(&mut bytes))
+            {
                 Ok(_) => {
                     bytes.hash(&mut hasher);
                     match text_encoding::decode(&bytes) {
@@ -151,34 +177,19 @@ fn snapshot_file(
         metadata.file_type().is_file().hash(&mut hasher);
     }
 
-    Ok(WorkspaceFileSnapshot {
+    Ok(Some(WorkspaceFileSnapshot {
         path: relative.to_owned(),
         fingerprint: format!("{:016x}", hasher.finish()),
         content,
         content_truncated,
         binary,
-    })
+    }))
 }
 
 fn mark_unreadable(hasher: &mut DefaultHasher, content_truncated: &mut bool, binary: &mut bool) {
     b"levelup-unreadable-file-v1".hash(hasher);
     *content_truncated = true;
     *binary = true;
-}
-
-fn hash_file(path: &Path, hasher: &mut DefaultHasher) -> Result<(), String> {
-    let mut file = File::open(path).map_err(|error| format!("Could not read file: {error}"))?;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Could not read file: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        buffer[..read].hash(hasher);
-    }
-    Ok(())
 }
 
 fn normalize_relative(path: &Path) -> String {
@@ -217,6 +228,41 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[tokio::test]
+    async fn large_assets_do_not_consume_the_content_read_budget() {
+        let root = temp_workspace("large-asset");
+        File::create(root.join("environment.pak"))
+            .unwrap()
+            .set_len(MAX_READ_BYTES + 1)
+            .unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let result = snapshot(&root.to_string_lossy()).await.unwrap();
+        assert_eq!(result.files.len(), 2);
+        assert!(result.files[0].content_truncated);
+        assert_eq!(result.files[1].content.as_deref(), Some("hello"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exhausted_read_budget_skips_the_snapshot() {
+        let root = temp_workspace("budget");
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let entry = WalkDir::new(&root)
+            .min_depth(1)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        let mut content_budget = MAX_SNAPSHOT_TOTAL_CONTENT_BYTES;
+        assert!(
+            snapshot_file(&entry, "notes.txt", &mut content_budget, &mut 4)
+                .unwrap()
+                .is_none()
+        );
+        assert!(snapshot_sync(root.clone(), Instant::now()).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
