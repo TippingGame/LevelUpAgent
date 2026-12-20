@@ -5476,8 +5476,8 @@ fn import_media_references(
     app: tauri::AppHandle,
     source_paths: Vec<String>,
 ) -> Result<Vec<ImageAttachment>, String> {
-    if source_paths.is_empty() || source_paths.len() > 30 {
-        return Err("Select between 1 and 30 media references at a time".to_owned());
+    if source_paths.is_empty() || source_paths.len() > 70 {
+        return Err("Select between 1 and 70 media references at a time".to_owned());
     }
     let storage = attachment_storage(&app)?;
     let mut imported = Vec::new();
@@ -15788,12 +15788,16 @@ mod tests {
             voice: None,
             instructions: None,
             seconds: None,
+            video_smart_duration: false,
             video_mode: models::VideoGenerationMode::Text,
             video_resolution: None,
             video_aspect_ratio: None,
             reference_attachment_ids: Vec::new(),
             edit_source_image_number: None,
             reference_urls: Vec::new(),
+            reference_video_urls: Vec::new(),
+            reference_audio_urls: Vec::new(),
+            video_task_type: None,
             mask_attachment_id: None,
         };
         let selections = media::selection_candidates(&providers, &catalog, &request);

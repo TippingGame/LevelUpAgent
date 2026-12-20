@@ -19,9 +19,30 @@ export const IMAGE_DIMENSION_OPTIONS: ImageDimensionOption[] = [
 export const IMAGE_RATIO_OPTIONS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "9:21"];
 export const VIDEO_SIZE_OPTIONS = ["1280x720", "720x1280", "16:9", "9:16"];
 
+export const xiaokVideoOptions: Record<string, { minSeconds: number; maxSeconds: number; maxPromptCharacters: number; resolutions: string[]; images: number; videos: number; audios: number; audioRequiresImage: boolean; audioRequiresImageVideo: boolean; editExtend: boolean; smartDuration: boolean; smartDurationNeedsVideoRef: boolean }> = {
+  "jimeng-sd-2.0": { minSeconds: 4, maxSeconds: 15, maxPromptCharacters: 4000, resolutions: ["480p", "720p", "1080p", "4K"], images: 9, videos: 3, audios: 3, audioRequiresImage: true, audioRequiresImageVideo: false, editExtend: false, smartDuration: false, smartDurationNeedsVideoRef: false },
+  "jimeng-sd-2.5": { minSeconds: 4, maxSeconds: 30, maxPromptCharacters: 15000, resolutions: ["480p", "720p", "1080p", "4K"], images: 30, videos: 10, audios: 10, audioRequiresImage: false, audioRequiresImageVideo: false, editExtend: false, smartDuration: false, smartDurationNeedsVideoRef: false },
+  "jimeng-sd-2.5-flash": { minSeconds: 4, maxSeconds: 30, maxPromptCharacters: 15000, resolutions: ["480p", "720p"], images: 10, videos: 5, audios: 5, audioRequiresImage: false, audioRequiresImageVideo: false, editExtend: false, smartDuration: false, smartDurationNeedsVideoRef: false },
+  "jimeng-sd-2.6": { minSeconds: 4, maxSeconds: 30, maxPromptCharacters: 15000, resolutions: ["720p", "1080p", "4K"], images: 30, videos: 10, audios: 10, audioRequiresImage: false, audioRequiresImageVideo: false, editExtend: false, smartDuration: false, smartDurationNeedsVideoRef: false },
+  "jimeng-sd-2.6-flash": { minSeconds: 4, maxSeconds: 30, maxPromptCharacters: 15000, resolutions: ["720p", "1080p"], images: 10, videos: 5, audios: 5, audioRequiresImage: false, audioRequiresImageVideo: false, editExtend: false, smartDuration: false, smartDurationNeedsVideoRef: false },
+  "seedance-2.5-nsfw": { minSeconds: 4, maxSeconds: 30, maxPromptCharacters: 15000, resolutions: ["720p", "1080p"], images: 30, videos: 10, audios: 10, audioRequiresImage: false, audioRequiresImageVideo: false, editExtend: true, smartDuration: true, smartDurationNeedsVideoRef: false },
+  "seedance-2.0-nsfw": { minSeconds: 4, maxSeconds: 15, maxPromptCharacters: 7000, resolutions: ["720p", "1080p"], images: 9, videos: 3, audios: 3, audioRequiresImage: false, audioRequiresImageVideo: true, editExtend: false, smartDuration: true, smartDurationNeedsVideoRef: false },
+  "seedance-2.0-fast-nsfw": { minSeconds: 4, maxSeconds: 15, maxPromptCharacters: 7000, resolutions: ["720p"], images: 9, videos: 3, audios: 3, audioRequiresImage: false, audioRequiresImageVideo: true, editExtend: false, smartDuration: true, smartDurationNeedsVideoRef: false },
+  "seedance-2.0-mini-nsfw": { minSeconds: 4, maxSeconds: 15, maxPromptCharacters: 7000, resolutions: ["720p"], images: 9, videos: 3, audios: 3, audioRequiresImage: false, audioRequiresImageVideo: true, editExtend: false, smartDuration: true, smartDurationNeedsVideoRef: false },
+  happywan: { minSeconds: 4, maxSeconds: 45, maxPromptCharacters: 20000, resolutions: ["480p", "720p", "1080p"], images: 50, videos: 10, audios: 10, audioRequiresImage: false, audioRequiresImageVideo: true, editExtend: true, smartDuration: true, smartDurationNeedsVideoRef: true },
+};
+
+function xiaokModelBaseId(model: string) {
+  const id = model.trim().replace(/^models\//i, "").toLowerCase();
+  const names = Object.keys(xiaokVideoOptions).sort((left, right) => right.length - left.length);
+  return names.find((name) => id === name || id.startsWith(`${name}-`) || id.startsWith(`${name}/`) || id.startsWith(`${name}_`)) ?? "";
+}
+
 // Resolve capabilities only; requests and saved selections keep the full model ID.
 export function mediaModelBaseId(model: string) {
   const id = model.trim().replace(/^models\//i, "").toLowerCase();
+  const xiaok = xiaokModelBaseId(id);
+  if (xiaok) return xiaok;
   const video = id.match(/(?:^|[^a-z0-9])(minimax-h3(?:-max)?|seedance-?2(?:[.-][05])?)(?=$|[^a-z0-9.])/i)?.[1]?.replace(/2-([05])$/, "2.$1");
   return video?.replace(/^seedance2/, "seedance-2") ?? ["image-01-live", "image-01"]
     .find((base) => id === base || id.startsWith(`${base}-`)) ?? id;
@@ -108,25 +129,37 @@ const ctmoaiSeedanceOptions: Record<string, { resolutions: string[]; minSeconds:
 
 export function videoModelCapabilities(model: string, mode: VideoGenerationMode = "text") {
   const id = mediaModelBaseId(model);
+  const xiaokId = xiaokModelBaseId(model);
+  const xiaok = xiaokVideoOptions[xiaokId];
   const minimax = /^minimax-h3(?:-max)?$/.test(id);
-  const seedance = /^seedance-2(?:\.0|\.5)?$/.test(id);
+  const magi = /^magi-2\.0(?:$|[-/_])/.test(model.trim().replace(/^models\//i, "").toLowerCase());
+  const seedance = /^seedance-2(?:\.0|\.5)?$/.test(id) || Boolean(xiaok) || magi;
   const grok = id.startsWith("grok-imagine-video");
   const max = id.endsWith("-max");
   const version25 = id.endsWith("2.5");
   const grok15 = grok && id.includes("grok-imagine-video-1.5");
   const native = minimax || seedance;
-  const modes: VideoGenerationMode[] = native
+  const modes: VideoGenerationMode[] = magi ? ["text"] : native
     ? max ? ["text", "image", "first_last"] : ["text", "image", "first_last", "reference"]
     : grok15 ? ["image"] : grok ? ["text", "image", "reference", "video"] : ["text"];
   const fixedResolution = native ? model.trim().match(/[-_/](480p|720p|768p|1080p|1k|2k|4k)$/i)?.[1].toLowerCase() : undefined;
   const relay = ctmoaiSeedanceOptions[model.trim().replace(/^models\//i, "").toLowerCase()];
-  const resolutions = relay ? relay.resolutions : fixedResolution ? [fixedResolution.endsWith("k") ? fixedResolution.toUpperCase() : fixedResolution]
-    : minimax ? max ? ["480p", "768p"] : ["768p", "2K"]
+  const resolutions = fixedResolution ? [fixedResolution.endsWith("k") ? fixedResolution.toUpperCase() : fixedResolution] : magi ? ["720p"] : relay ? relay.resolutions
+    : xiaok ? xiaok.resolutions : minimax ? max ? ["480p", "768p"] : ["768p", "2K"]
     : seedance ? version25 ? ["480p", "720p", "1080p"] : ["480p", "720p", "1080p", "4K"]
     : grok15 ? ["480p", "720p", "1080p"] : ["480p", "720p"];
-  const durations = native ? [...(max || relay?.minSeconds === 5 ? [] : [4]), 5, 8, 10, 12, 15, ...(version25 ? [20, 30] : [])]
+  const durations = magi ? [5] : xiaok ? Array.from({ length: xiaok.maxSeconds - xiaok.minSeconds + 1 }, (_, index) => xiaok.minSeconds + index)
+    : native ? [...(max || relay?.minSeconds === 5 ? [] : [4]), 5, 8, 10, 12, 15, ...(version25 ? [20, 30] : [])]
     : grok ? mode === "reference" ? [4, 8, 10] : [4, 8, 10, 12, 15] : [4, 8, 12];
-  const ratios = native ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"];
-  const referenceLimit = mode === "text" ? 0 : mode === "first_last" ? 2 : mode === "reference" ? version25 ? 30 : native ? 9 : 7 : 1;
-  return { minimax, seedance, grok, grok15, native, modes, resolutions, durations, ratios, referenceLimit };
+  const ratios = magi ? ["16:9"] : native ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"];
+  const referenceLimit = mode === "text" ? 0 : mode === "first_last" ? 2 : mode === "reference" ? xiaok?.images ?? (version25 ? 30 : native ? 9 : 7) : 1;
+  const taskTypes: ("auto" | "reference" | "edit" | "extend")[] = xiaok?.editExtend && mode === "reference" ? ["auto", "reference", "edit", "extend"] : [];
+  return { minimax, seedance, grok, grok15, native, xiaok: Boolean(xiaok), modes, resolutions, durations, ratios, referenceLimit, taskTypes,
+    referenceVideoLimit: mode === "reference" ? xiaok?.videos ?? 0 : 0,
+    referenceAudioLimit: mode === "reference" ? xiaok?.audios ?? 0 : 0,
+    maxPromptCharacters: xiaok?.maxPromptCharacters ?? (magi ? 32000 : 7000),
+    audioRequiresImage: xiaok?.audioRequiresImage ?? false,
+    audioRequiresImageVideo: xiaok?.audioRequiresImageVideo ?? false,
+    supportsSmartDuration: xiaok?.smartDuration ?? false,
+    smartDurationNeedsVideoRef: xiaok?.smartDurationNeedsVideoRef ?? false };
 }

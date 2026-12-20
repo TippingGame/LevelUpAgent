@@ -161,6 +161,10 @@ pub async fn discover_catalog(
     mark_recommended_models(&mut models, active_profile_id);
 
     models.sort_by(|left, right| {
+        // Keep video choices in discovery order, including custom relay aliases.
+        if left.kind == MediaKind::Video && right.kind == MediaKind::Video {
+            return std::cmp::Ordering::Equal;
+        }
         media_kind_order(&left.kind)
             .cmp(&media_kind_order(&right.kind))
             .then_with(|| right.recommended.cmp(&left.recommended))
@@ -595,11 +599,17 @@ fn classify_media_model(model: &str) -> Vec<(MediaKind, i64)> {
     if id.contains("tts") || id.contains("text-to-speech") || id.contains("speech-generation") {
         return vec![(MediaKind::Audio, audio_rank(&id))];
     }
-    if id.starts_with("sora")
-        || id.starts_with("veo")
-        || id.contains("video-generation")
-        || id.contains("text-to-video")
-        || id.starts_with("grok-imagine-video")
+    if id.contains("video")
+        || id.contains("sora")
+        || id.contains("veo")
+        || id.contains("hailuo")
+        || id.starts_with("magi-2.0")
+        || id.split_once("seedance").is_some_and(|(_, suffix)| {
+            // Named aliases are discoverable. Versioned IDs use the native family's boundary checks.
+            !suffix
+                .trim_start_matches('-')
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
         || is_minimax_video_model(&id)
         || is_seedance_video_model(&id)
     {
@@ -879,10 +889,14 @@ fn validate_video_references(
         .iter()
         .map(|reference| reference.bytes.len())
         .sum::<usize>();
-    if total > 64 * 1024 * 1024 {
-        return Err("Video reference attachments may total at most 64 MiB".to_owned());
+    if total > 1024 * 1024 * 1024 {
+        return Err("Video reference attachments may total at most 1 GiB".to_owned());
     }
-    if !request.reference_urls.is_empty() && !references.is_empty() {
+    if (!request.reference_urls.is_empty()
+        || !request.reference_video_urls.is_empty()
+        || !request.reference_audio_urls.is_empty())
+        && !references.is_empty()
+    {
         return Err(
             "Choose either public reference URLs or local reference files, not both".to_owned(),
         );
@@ -890,7 +904,10 @@ fn validate_video_references(
     for url in &request.reference_urls {
         validate_public_reference_url(url)?;
     }
-    let count = references.len() + request.reference_urls.len();
+    let count = references.len()
+        + request.reference_urls.len()
+        + request.reference_video_urls.len()
+        + request.reference_audio_urls.len();
     let all_images = references
         .iter()
         .all(|item| item.kind == AttachmentKind::Image);
@@ -898,25 +915,47 @@ fn validate_video_references(
         VideoGenerationMode::Text if count != 0 => {
             return Err("Text-to-video cannot include references".to_owned());
         }
-        VideoGenerationMode::Image if count != 1 || !all_images => {
+        VideoGenerationMode::Image
+            if count != 1
+                || !all_images
+                || !request.reference_video_urls.is_empty()
+                || !request.reference_audio_urls.is_empty() =>
+        {
             return Err("First-frame generation requires one image".to_owned());
         }
-        VideoGenerationMode::FirstLast if count != 2 || !all_images => {
+        VideoGenerationMode::FirstLast
+            if count != 2
+                || !all_images
+                || !request.reference_video_urls.is_empty()
+                || !request.reference_audio_urls.is_empty() =>
+        {
             return Err(
                 "First/last-frame generation requires two images, first frame then last frame"
                     .to_owned(),
             );
         }
-        VideoGenerationMode::Reference if count == 0 || count > 30 || !all_images => {
+        VideoGenerationMode::Reference
+            if count == 0
+                || count > 70
+                || references.iter().any(|r| {
+                    !matches!(
+                        r.kind,
+                        AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Audio
+                    )
+                }) =>
+        {
             return Err(
-                "Reference generation requires 1–30 images within the selected model limit"
-                    .to_owned(),
+                "Reference generation requires at least one valid media reference".to_owned(),
             );
         }
         VideoGenerationMode::Video
             if references.len() != 1
                 || references[0].kind != AttachmentKind::Video
-                || !request.reference_urls.is_empty() =>
+                || references[0].mime_type != "video/mp4"
+                || total > 64 * 1024 * 1024
+                || !request.reference_urls.is_empty()
+                || !request.reference_video_urls.is_empty()
+                || !request.reference_audio_urls.is_empty() =>
         {
             return Err("Video editing requires exactly one local MP4 source video".to_owned());
         }
@@ -946,6 +985,15 @@ fn validate_model_request(
         let normalized = model.trim_start_matches("models/").to_ascii_lowercase();
         if is_minimax_video_model(model) || is_seedance_video_model(model) {
             return validate_native_video_request(model, request, references);
+        }
+        if !request.reference_video_urls.is_empty()
+            || !request.reference_audio_urls.is_empty()
+            || (request.video_mode == VideoGenerationMode::Reference
+                && references.iter().any(|r| r.kind != AttachmentKind::Image))
+        {
+            return Err(
+                "Video and audio references require a XiaoK-compatible video model".to_owned(),
+            );
         }
         if !request.reference_urls.is_empty()
             || request.video_mode == VideoGenerationMode::FirstLast
@@ -1739,8 +1787,20 @@ async fn generate_videos(
             || (is_minimax_video_model(&selection.model)
                 && !uses_direct_minimax_media(&selection.provider)));
     let references = if needs_upload {
-        published_request.reference_urls =
-            upload_video_references(client, &selection.provider, references).await?;
+        let urls =
+            upload_video_references(client, &selection.provider, &selection.model, references)
+                .await?;
+        published_request.reference_urls.clear();
+        published_request.reference_video_urls.clear();
+        published_request.reference_audio_urls.clear();
+        for (reference, url) in references.iter().zip(urls) {
+            match reference.kind {
+                AttachmentKind::Image => published_request.reference_urls.push(url),
+                AttachmentKind::Video => published_request.reference_video_urls.push(url),
+                AttachmentKind::Audio => published_request.reference_audio_urls.push(url),
+                _ => return Err("Unsupported media reference".to_owned()),
+            }
+        }
         published_request.reference_attachment_ids.clear();
         &[][..]
     } else {
@@ -3203,12 +3263,16 @@ mod tests {
             voice: None,
             instructions: None,
             seconds: Some(4),
+            video_smart_duration: false,
             video_mode: VideoGenerationMode::Text,
             video_resolution: None,
             video_aspect_ratio: None,
             reference_attachment_ids: Vec::new(),
             edit_source_image_number: None,
             reference_urls: Vec::new(),
+            reference_video_urls: Vec::new(),
+            reference_audio_urls: Vec::new(),
+            video_task_type: None,
             mask_attachment_id: None,
         }
     }
@@ -3466,12 +3530,16 @@ mod tests {
             voice: None,
             instructions: None,
             seconds: None,
+            video_smart_duration: false,
             video_mode: VideoGenerationMode::Text,
             video_resolution: None,
             video_aspect_ratio: None,
             reference_attachment_ids: Vec::new(),
             edit_source_image_number: None,
             reference_urls: Vec::new(),
+            reference_video_urls: Vec::new(),
+            reference_audio_urls: Vec::new(),
+            video_task_type: None,
             mask_attachment_id: None,
         };
         let selected = selection_candidates(&providers, &catalog, &request);
@@ -5443,6 +5511,7 @@ mod tests {
             ("无限制-MiniMax-H3-2K", MediaKind::Video),
             ("优惠-Seedance-2.5-720P", MediaKind::Video),
             ("seedance/Seedance-2.5", MediaKind::Video),
+            ("magi-2.0", MediaKind::Video),
             ("MiniMax-H3-2K", MediaKind::Video),
             ("MiniMax-H3-Max-2K", MediaKind::Video),
             ("Seedance-2.5-custom", MediaKind::Video),

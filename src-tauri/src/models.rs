@@ -121,6 +121,7 @@ pub enum AttachmentKind {
     #[default]
     Image,
     Video,
+    Audio,
     Text,
     Document,
     File,
@@ -743,6 +744,8 @@ pub struct MediaGenerationRequest {
     pub instructions: Option<String>,
     pub seconds: Option<u32>,
     #[serde(default)]
+    pub video_smart_duration: bool,
+    #[serde(default)]
     pub video_mode: VideoGenerationMode,
     pub video_resolution: Option<String>,
     pub video_aspect_ratio: Option<String>,
@@ -756,6 +759,15 @@ pub struct MediaGenerationRequest {
     /// first_last mode. Compatible video relays cannot fetch local files.
     #[serde(default)]
     pub reference_urls: Vec<String>,
+    /// Public HTTPS video references for XiaoK-compatible video models.
+    #[serde(default)]
+    pub reference_video_urls: Vec<String>,
+    /// Public HTTPS audio references for XiaoK-compatible video models.
+    #[serde(default)]
+    pub reference_audio_urls: Vec<String>,
+    /// XiaoK generation mode for models that expose reference/edit/extend modes.
+    #[serde(default)]
+    pub video_task_type: Option<String>,
     /// Optional PNG mask for OpenAI-compatible image edits. Transparent pixels
     /// identify the region that may be replaced.
     #[serde(default)]

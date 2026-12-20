@@ -11,7 +11,7 @@ use crate::models::{AgentMessage, AttachmentKind, AttachmentPreview, ImageAttach
 
 const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_NON_IMAGE_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_MEDIA_REFERENCE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MEDIA_REFERENCE_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_PREVIEW_CHARS: usize = 4_000;
 const MAX_TEXT_BYTES: u64 = MAX_NON_IMAGE_ATTACHMENT_BYTES;
 const MAX_REQUEST_TEXT_BYTES: u64 = 48 * 1024 * 1024;
@@ -224,7 +224,7 @@ fn import_path(
     };
     if (metadata.len() > maximum && !is_image_file(source)?) || allow_video && metadata.len() == 0 {
         return Err(if allow_video {
-            "Media references must be non-empty; videos may be at most 64 MiB".to_owned()
+            "Media references must be non-empty; videos may be at most 200 MiB".to_owned()
         } else {
             "Non-image attachments may be at most 64 MiB".to_owned()
         });
@@ -294,7 +294,7 @@ fn import_bytes(
         || allow_video && bytes.is_empty()
     {
         return Err(if allow_video {
-            "Media references must be non-empty; videos may be at most 64 MiB".to_owned()
+            "Media references must be non-empty; videos may be at most 200 MiB".to_owned()
         } else {
             "Non-image attachments may be at most 64 MiB".to_owned()
         });
@@ -314,9 +314,11 @@ fn import_bytes(
         && !Path::new(&name)
             .extension()
             .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("mp4"))
+            .is_some_and(|value| {
+                value.eq_ignore_ascii_case("mp4") || value.eq_ignore_ascii_case("mov")
+            })
     {
-        return Err("Video references must use the .mp4 extension".to_owned());
+        return Err("Video references must use the .mp4 or .mov extension".to_owned());
     }
 
     std::fs::create_dir_all(storage)
@@ -372,11 +374,21 @@ pub fn read_managed_reference(
         "image/webp" => "webp",
         "image/gif" => "gif",
         "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "audio/mpeg" => "mp3",
+        "audio/wav" => "wav",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        "audio/flac" => "flac",
+        "audio/ogg" => "ogg",
         _ => "png",
     };
-    if !matches!(kind, AttachmentKind::Image | AttachmentKind::Video) {
+    if !matches!(
+        kind,
+        AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Audio
+    ) {
         return Err(
-            "Only managed image or MP4 video attachments can be used as media references"
+            "Only managed image, video or audio attachments can be used as media references"
                 .to_owned(),
         );
     }
@@ -398,7 +410,7 @@ pub fn read_local_media_reference(path: &Path) -> Result<ManagedReference, Strin
         || metadata.len() == 0
         || (metadata.len() > MAX_MEDIA_REFERENCE_BYTES && !is_image_file(path)?)
     {
-        return Err("Media references must be non-empty; videos may be at most 64 MiB".to_owned());
+        return Err("Media references must be non-empty; videos may be at most 200 MiB".to_owned());
     }
     let bytes =
         std::fs::read(path).map_err(|error| format!("Could not read media reference: {error}"))?;
@@ -408,16 +420,21 @@ pub fn read_local_media_reference(path: &Path) -> Result<ManagedReference, Strin
         .unwrap_or("reference")
         .to_owned();
     let (kind, mime_type) = classify_attachment(&name, &bytes)?;
-    if !matches!(kind, AttachmentKind::Image | AttachmentKind::Video) {
-        return Err("Only image or MP4 video files can be media references".to_owned());
+    if !matches!(
+        kind,
+        AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Audio
+    ) {
+        return Err("Only image, video or audio files can be media references".to_owned());
     }
     if kind == AttachmentKind::Video
         && !Path::new(&name)
             .extension()
             .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("mp4"))
+            .is_some_and(|value| {
+                value.eq_ignore_ascii_case("mp4") || value.eq_ignore_ascii_case("mov")
+            })
     {
-        return Err("Video references must use the .mp4 extension".to_owned());
+        return Err("Video references must use the .mp4 or .mov extension".to_owned());
     }
     Ok(ManagedReference {
         file_name: name,
@@ -451,7 +468,7 @@ pub fn preview(
             Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
             None,
         ),
-        AttachmentKind::Video => (None, None),
+        AttachmentKind::Video | AttachmentKind::Audio => (None, None),
         AttachmentKind::File | AttachmentKind::Folder => (None, None),
         AttachmentKind::Text => {
             let decoded = decode_attachment_text(&bytes).map_err(|error| {
@@ -565,7 +582,10 @@ pub fn resolve_with_workspace(
                     attachment.data_base64 =
                         Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
                 }
-                AttachmentKind::Video | AttachmentKind::File | AttachmentKind::Folder => {
+                AttachmentKind::Video
+                | AttachmentKind::Audio
+                | AttachmentKind::File
+                | AttachmentKind::Folder => {
                     resolve_file_reference(attachment, &bytes, workspace, &mut file_total, None)?;
                 }
                 AttachmentKind::Text => {
@@ -695,7 +715,7 @@ fn resolve_file_reference(
 fn classify_import(name: &str, bytes: &[u8], allow_video: bool) -> (AttachmentKind, String) {
     let (kind, mime) = classify_attachment(name, bytes)
         .unwrap_or_else(|_| (AttachmentKind::File, "application/octet-stream".to_owned()));
-    if (!allow_video && kind == AttachmentKind::Video)
+    if (!allow_video && matches!(kind, AttachmentKind::Video | AttachmentKind::Audio))
         || (bytes.len() as u64 > MAX_NON_IMAGE_ATTACHMENT_BYTES
             && matches!(kind, AttachmentKind::Text | AttachmentKind::Document))
     {
@@ -708,6 +728,9 @@ fn classify_import(name: &str, bytes: &[u8], allow_video: bool) -> (AttachmentKi
 fn classify_attachment(name: &str, bytes: &[u8]) -> Result<(AttachmentKind, String), String> {
     if let Some(mime_type) = detect_image_mime(bytes) {
         return Ok((AttachmentKind::Image, mime_type.to_owned()));
+    }
+    if let Some(mime_type) = detect_audio_mime(bytes) {
+        return Ok((AttachmentKind::Audio, mime_type.to_owned()));
     }
     if let Some(mime_type) = detect_video_mime(bytes) {
         return Ok((AttachmentKind::Video, mime_type.to_owned()));
@@ -931,6 +954,27 @@ pub(crate) fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn detect_audio_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        Some("audio/wav")
+    } else if bytes.starts_with(b"fLaC") {
+        Some("audio/flac")
+    } else if bytes.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if &bytes[4..12] == b"ftypM4A " {
+        Some("audio/mp4")
+    } else if bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0 {
+        Some("audio/aac")
+    } else if bytes.starts_with(b"ID3") || bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0 {
+        Some("audio/mpeg")
+    } else {
+        None
+    }
+}
+
 fn detect_video_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return None;
@@ -945,7 +989,11 @@ fn detect_video_mime(bytes: &[u8]) -> Option<&'static str> {
         1 => false,
         size => (16..=bytes.len() as u64).contains(&(size as u64)),
     };
-    valid_box_size.then_some("video/mp4")
+    valid_box_size.then_some(if &bytes[8..12] == b"qt  " {
+        "video/quicktime"
+    } else {
+        "video/mp4"
+    })
 }
 
 fn decode_attachment_text(bytes: &[u8]) -> Result<crate::text_encoding::DecodedText, String> {
@@ -1801,6 +1849,7 @@ fn attachment_kind_label(kind: &AttachmentKind) -> &'static str {
     match kind {
         AttachmentKind::Image => "image",
         AttachmentKind::Video => "video",
+        AttachmentKind::Audio => "audio",
         AttachmentKind::Text => "text",
         AttachmentKind::Document => "document",
         AttachmentKind::File => "file",

@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideo2,
+  FileAudio2,
   Folder,
   ImagePlus,
   LoaderCircle,
@@ -47,7 +48,7 @@ export function AttachmentChip({ attachment, detailed = false, onRemove }: Attac
     setOpen(true);
     const liveResource = attachment.kind === "file" || attachment.kind === "folder";
     if (!liveResource && preview) return;
-    if (attachment.kind === "video") {
+    if (attachment.kind === "video" || attachment.kind === "audio") {
       setPreview({ kind: attachment.kind, mimeType: attachment.mimeType });
       return;
     }
@@ -101,8 +102,9 @@ export function AttachmentChip({ attachment, detailed = false, onRemove }: Attac
           {preview?.kind === "image" && preview.dataBase64 && (
             <img src={`data:${preview.mimeType};base64,${preview.dataBase64}`} alt={attachment.name} />
           )}
+          {preview?.kind === "audio" && <div className="attachment-video-preview"><FileAudio2 size={28} /><span>{tr("音频参考素材", "Audio reference")}</span></div>}
           {preview?.kind === "video" && (
-            <div className="attachment-video-preview"><FileVideo2 size={28} /><span>{tr("MP4 视频参考素材", "MP4 video reference")}</span></div>
+            <div className="attachment-video-preview"><FileVideo2 size={28} /><span>{tr("视频参考素材", "Video reference")}</span></div>
           )}
           {preview?.kind === "file" && !preview.text && (
             <div className="attachment-video-preview"><File size={28} /><span>{tr("原始文件", "Original file")}</span></div>
@@ -119,6 +121,7 @@ export function AttachmentChip({ attachment, detailed = false, onRemove }: Attac
 
 function AttachmentGlyph({ attachment }: { attachment: ImageAttachment }) {
   if (attachment.kind === "image") return <ImagePlus size={14} />;
+  if (attachment.kind === "audio") return <FileAudio2 size={14} />;
   if (attachment.kind === "video") return <FileVideo2 size={14} />;
   if (attachment.kind === "text") return <FileCode2 size={14} />;
   if (attachment.kind === "folder") return <Folder size={14} />;
@@ -130,6 +133,7 @@ function AttachmentGlyph({ attachment }: { attachment: ImageAttachment }) {
 
 function attachmentFormatLabel(attachment: ImageAttachment) {
   if (attachment.kind === "image") return tr("图片", "Image");
+  if (attachment.kind === "audio") return tr("音频", "Audio");
   if (attachment.kind === "video") return tr("视频", "Video");
   if (attachment.kind === "text") return tr("文本", "Text");
   if (attachment.kind === "folder") return tr("文件夹", "Folder");

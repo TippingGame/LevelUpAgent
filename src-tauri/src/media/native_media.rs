@@ -1,6 +1,53 @@
 //! MiniMax's native media protocol and the common Seedance video relay contract.
 use super::*;
 
+#[derive(Clone, Copy)]
+struct XiaoKVideoLimits {
+    min_seconds: u32,
+    max_seconds: u32,
+    max_prompt_characters: usize,
+    resolutions: &'static [&'static str],
+    images: usize,
+    videos: usize,
+    audios: usize,
+}
+
+fn xiaok_video_limits(model: &str) -> Option<XiaoKVideoLimits> {
+    let base = native_model_base_id(model);
+    let (min_seconds, max_seconds, max_prompt_characters, resolutions, images, videos, audios) =
+        match base.as_str() {
+            "jimeng-sd-2.0" => (4, 15, 4000, &["480p", "720p", "1080p", "4k"][..], 9, 3, 3),
+            "jimeng-sd-2.5" => (
+                4,
+                30,
+                15000,
+                &["480p", "720p", "1080p", "4k"][..],
+                30,
+                10,
+                10,
+            ),
+            "jimeng-sd-2.5-flash" => (4, 30, 15000, &["480p", "720p"][..], 10, 5, 5),
+            "jimeng-sd-2.6" => (4, 30, 15000, &["720p", "1080p", "4k"][..], 30, 10, 10),
+            "jimeng-sd-2.6-flash" => (4, 30, 15000, &["720p", "1080p"][..], 10, 5, 5),
+            "seedance-2.5-nsfw" => (4, 30, 15000, &["720p", "1080p"][..], 30, 10, 10),
+            "seedance-2.0-nsfw" => (4, 15, 7000, &["720p", "1080p"][..], 9, 3, 3),
+            "seedance-2.0-fast-nsfw" | "seedance-2.0-mini-nsfw" => {
+                (4, 15, 7000, &["720p"][..], 9, 3, 3)
+            }
+            "happywan" => (4, 45, 20000, &["480p", "720p", "1080p"][..], 50, 10, 10),
+            _ => return None,
+        };
+    Some(XiaoKVideoLimits {
+        min_seconds,
+        max_seconds,
+        max_prompt_characters,
+        resolutions,
+        images,
+        videos,
+        audios,
+    })
+}
+
 // Longest known variant wins. Only capability checks use this base ID;
 // catalog entries, requests, and saved assets retain the complete alias.
 pub(super) fn native_model_base_id(model: &str) -> String {
@@ -12,6 +59,16 @@ pub(super) fn native_model_base_id(model: &str) -> String {
         .replace("seedance-2-0-", "seedance-2.0-")
         .replace("seedance-2-5-", "seedance-2.5-");
     [
+        "jimeng-sd-2.6-flash",
+        "jimeng-sd-2.5-flash",
+        "jimeng-sd-2.6",
+        "jimeng-sd-2.5",
+        "jimeng-sd-2.0",
+        "seedance-2.0-fast-nsfw",
+        "seedance-2.0-mini-nsfw",
+        "seedance-2.5-nsfw",
+        "seedance-2.0-nsfw",
+        "happywan",
         "minimax-h3-max",
         "minimax-h3",
         "seedance-2.5",
@@ -54,10 +111,11 @@ pub(super) fn is_minimax_video_model(model: &str) -> bool {
 }
 
 pub(super) fn is_seedance_video_model(model: &str) -> bool {
-    matches!(
-        native_model_base_id(model).as_str(),
-        "seedance-2" | "seedance-2.0" | "seedance-2.5"
-    )
+    let id = native_model_base_id(model);
+    matches!(id.as_str(), "seedance-2" | "seedance-2.0" | "seedance-2.5")
+        || id == "magi-2.0"
+        || id.starts_with("magi-2.0-")
+        || xiaok_video_limits(model).is_some()
 }
 
 fn model_video_resolution(model: &str) -> Option<String> {
@@ -92,7 +150,11 @@ fn native_video_resolution(model: &str, request: &MediaGenerationRequest) -> Str
         .map(str::to_ascii_lowercase)
         .or_else(|| model_video_resolution(model))
         .unwrap_or_else(|| {
-            if is_seedance_video_model(model) {
+            if xiaok_video_limits(model).is_some()
+                || native_model_base_id(model).starts_with("magi-2.0")
+            {
+                "720p"
+            } else if is_seedance_video_model(model) {
                 "480p"
             } else {
                 "768p"
@@ -163,19 +225,70 @@ pub(super) fn validate_native_video_request(
     let seedance = is_seedance_video_model(model);
     let max = id.ends_with("-max");
     let version_25 = id.ends_with("2.5");
-    if request.prompt.chars().count() > 7000 {
-        return Err("This video model supports prompts up to 7,000 characters".to_owned());
-    }
     let seconds = request.seconds.unwrap_or(5);
-    if seconds < if max { 5 } else { 4 } || seconds > if version_25 { 30 } else { 15 } {
+    let xiaok = xiaok_video_limits(model);
+    let max_prompt_characters = xiaok
+        .map(|limits| limits.max_prompt_characters)
+        .unwrap_or(7000);
+    if request.prompt.chars().count() > max_prompt_characters {
         return Err(format!(
-            "{model} duration must be {}–{} seconds",
-            if max { 5 } else { 4 },
-            if version_25 { 30 } else { 15 }
+            "This video model supports prompts up to {max_prompt_characters} characters"
+        ));
+    }
+    let min_seconds = xiaok
+        .map(|limits| limits.min_seconds)
+        .unwrap_or(if max { 5 } else { 4 });
+    let max_seconds = xiaok
+        .map(|limits| limits.max_seconds)
+        .unwrap_or(if version_25 { 30 } else { 15 });
+    let supports_edit_extend = matches!(id.as_str(), "happywan" | "seedance-2.5-nsfw");
+    let supports_smart_duration = matches!(
+        id.as_str(),
+        "happywan"
+            | "seedance-2.5-nsfw"
+            | "seedance-2.0-nsfw"
+            | "seedance-2.0-fast-nsfw"
+            | "seedance-2.0-mini-nsfw"
+    );
+    if request.video_smart_duration && !supports_smart_duration {
+        return Err(format!("{model} does not support smart duration"));
+    }
+    let task_type = request
+        .video_task_type
+        .as_deref()
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase();
+    if !(matches!(task_type.as_str(), "auto" | "reference")
+        || supports_edit_extend && matches!(task_type.as_str(), "edit" | "extend"))
+    {
+        return Err(format!(
+            "{model} does not support video task type {task_type}"
+        ));
+    }
+    let source_video = matches!(task_type.as_str(), "edit" | "extend");
+    let magi = id == "magi-2.0";
+    if magi
+        && (request.video_mode != VideoGenerationMode::Text
+            || !references.is_empty()
+            || !request.reference_urls.is_empty()
+            || !request.reference_video_urls.is_empty()
+            || !request.reference_audio_urls.is_empty())
+    {
+        return Err("Magi 2.0 reference-media capabilities are not documented".to_owned());
+    }
+    if task_type != "edit"
+        && !request.video_smart_duration
+        && !(min_seconds..=max_seconds).contains(&seconds)
+    {
+        return Err(format!(
+            "{model} duration must be {min_seconds}–{max_seconds} seconds"
         ));
     }
     let resolution = native_video_resolution(model, request);
-    let supported = if seedance {
+    let supported = if let Some(limits) = xiaok {
+        limits.resolutions.contains(&resolution.as_str())
+    } else if seedance {
         matches!(resolution.as_str(), "480p" | "720p" | "1080p")
             || (resolution == "auto" && model.eq_ignore_ascii_case("seedance-2.0-933"))
             || (!version_25 && resolution == "4k")
@@ -195,6 +308,9 @@ pub(super) fn validate_native_video_request(
         ratio,
         "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "adaptive"
     ) || (ratio == "adaptive"
+        && !source_video
+        && !id.ends_with("-nsfw")
+        && id != "happywan"
         && !matches!(
             request.video_mode,
             VideoGenerationMode::Image | VideoGenerationMode::FirstLast
@@ -209,11 +325,78 @@ pub(super) fn validate_native_video_request(
             "{model} does not support the selected reference mode"
         ));
     }
-    let reference_count = references.len() + request.reference_urls.len();
-    if request.video_mode == VideoGenerationMode::Reference
-        && reference_count > if version_25 { 30 } else { 9 }
+    let count = |kind| references.iter().filter(|r| r.kind == kind).count();
+    let image_count = count(AttachmentKind::Image) + request.reference_urls.len();
+    let video_count = count(AttachmentKind::Video) + request.reference_video_urls.len();
+    let audio_count = count(AttachmentKind::Audio) + request.reference_audio_urls.len();
+    if request.video_smart_duration && id == "happywan" && video_count == 0 {
+        return Err("HappyWan smart duration requires a reference video".to_owned());
+    }
+    if source_video && (video_count == 0 || request.video_mode != VideoGenerationMode::Reference) {
+        return Err(format!(
+            "{model} {task_type} mode requires a video reference"
+        ));
+    }
+    if video_count + audio_count > 0
+        && (xiaok.is_none() || request.video_mode != VideoGenerationMode::Reference)
     {
-        return Err(format!("{model} has too many reference images"));
+        return Err("Video and audio require a supported mixed reference mode".to_owned());
+    }
+    for reference in references {
+        let limit = match reference.kind {
+            AttachmentKind::Image if xiaok.is_none() => 20,
+            AttachmentKind::Image if id == "happywan" || id.starts_with("jimeng-sd-2.6") => 30,
+            AttachmentKind::Image => 50,
+            AttachmentKind::Video if id == "jimeng-sd-2.0" => 50,
+            AttachmentKind::Video => 200,
+            AttachmentKind::Audio => 15,
+            _ => return Err("Unsupported media reference".to_owned()),
+        };
+        if reference.bytes.len() > limit * 1024 * 1024 {
+            return Err(format!(
+                "{model} {} references may be at most {limit} MiB",
+                reference.mime_type
+            ));
+        }
+    }
+    if request
+        .reference_video_urls
+        .iter()
+        .chain(&request.reference_audio_urls)
+        .any(|url| validate_public_reference_url(url).is_err())
+    {
+        return Err("Video and audio references require public HTTPS URLs".to_owned());
+    }
+    if request.video_mode == VideoGenerationMode::Reference {
+        if let Some(limits) = xiaok {
+            if image_count > limits.images
+                || video_count > limits.videos
+                || audio_count > limits.audios
+            {
+                return Err(format!(
+                    "{model} exceeds its image, video or audio reference limit"
+                ));
+            }
+            if id == "jimeng-sd-2.0" && audio_count > 0 && image_count == 0 {
+                return Err("Jimeng SD 2.0 audio requires an ordinary reference image".to_owned());
+            }
+            if matches!(
+                id.as_str(),
+                "seedance-2.0-nsfw"
+                    | "seedance-2.0-fast-nsfw"
+                    | "seedance-2.0-mini-nsfw"
+                    | "happywan"
+            ) && audio_count > 0
+                && image_count == 0
+                && video_count == 0
+            {
+                return Err(format!(
+                    "{model} audio references require at least one image or video reference"
+                ));
+            }
+        } else if image_count > if version_25 { 30 } else { 9 } {
+            return Err(format!("{model} has too many reference images"));
+        }
     }
     Ok(())
 }
@@ -235,19 +418,21 @@ pub(super) fn uses_direct_minimax_media(provider: &MediaProvider) -> bool {
 pub(super) async fn upload_video_references(
     client: &Client,
     provider: &MediaProvider,
+    model: &str,
     references: &[ManagedReference],
 ) -> Result<Vec<String>, String> {
-    if references.iter().any(|reference| {
-        reference.bytes.len() > 20 * 1024 * 1024
-            || !matches!(
-                reference.mime_type.as_str(),
-                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-            )
-    }) {
-        return Err(
-            "Video reference uploads support PNG, JPEG, WebP or GIF images up to 20 MiB each"
-                .to_owned(),
-        );
+    for reference in references {
+        let limit = match reference.mime_type.as_str() {
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" => 50,
+            "video/mp4" | "video/quicktime" => 200,
+            "audio/mpeg" | "audio/wav" | "audio/mp4" | "audio/aac" | "audio/flac" | "audio/ogg" => {
+                15
+            }
+            _ => return Err("Unsupported video reference format".to_owned()),
+        };
+        if reference.bytes.len() > limit * 1024 * 1024 {
+            return Err(format!("Video reference exceeds {limit} MiB"));
+        }
     }
     let endpoint = native_endpoint(&provider.profile.base_url, "/v1/media/references")?;
     let mut urls = Vec::with_capacity(references.len());
@@ -255,9 +440,9 @@ pub(super) async fn upload_video_references(
         let part = Part::bytes(reference.bytes.clone())
             .file_name(reference.file_name.clone())
             .mime_str(&reference.mime_type)
-            .map_err(|error| format!("Invalid reference image MIME: {error}"))?;
-        let value = send_json(bearer_auth_if_present(client.post(endpoint.clone()), provider).multipart(Form::new().part("file", part))).await
-            .map_err(|error| format!("Could not upload the video reference to this connection: {error}. Use a LevelUpAPI connection with media uploads enabled, or enter a public HTTPS image URL."))?;
+            .map_err(|error| format!("Invalid reference MIME: {error}"))?;
+        let value = send_json(bearer_auth_if_present(client.post(endpoint.clone()), provider).multipart(Form::new().text("model", model.to_owned()).part("file", part))).await
+            .map_err(|error| format!("Could not upload the video reference to this connection: {error}. Use a LevelUpAPI connection with media uploads enabled, or enter a public HTTPS media URL."))?;
         let url = value
             .get("url")
             .and_then(Value::as_str)
@@ -279,18 +464,28 @@ pub(super) fn native_video_body(
     } else {
         references.iter().map(reference_data_url).collect()
     };
+    let video_urls = request.reference_video_urls.clone();
+    let audio_urls = request.reference_audio_urls.clone();
     let frame_mode = matches!(
         request.video_mode,
         VideoGenerationMode::Image | VideoGenerationMode::FirstLast
     );
-    let prompt = numbered_reference_prompt(
-        request.prompt.trim(),
-        urls.len(),
-        request.video_mode == VideoGenerationMode::FirstLast,
-    );
-    if prompt.chars().count() > 7000 {
+    let is_xiaok_model = xiaok_video_limits(model).is_some();
+    let prompt = if is_xiaok_model {
+        request.prompt.trim().to_owned()
+    } else {
+        numbered_reference_prompt(
+            request.prompt.trim(),
+            urls.len(),
+            request.video_mode == VideoGenerationMode::FirstLast,
+        )
+    };
+    let max_prompt_characters = xiaok_video_limits(model)
+        .map(|limits| limits.max_prompt_characters)
+        .unwrap_or(7000);
+    if prompt.chars().count() > max_prompt_characters {
         return Err(
-            "The video prompt including reference order must contain at most 7,000 characters"
+            format!("The video prompt including reference order must contain at most {max_prompt_characters} characters")
                 .to_owned(),
         );
     }
@@ -311,7 +506,13 @@ pub(super) fn native_video_body(
                 "Seedance local references must be uploaded before video generation".to_owned(),
             );
         }
-        let mut body = json!({"model": model, "prompt": prompt, "duration": request.seconds.unwrap_or(5),
+        let duration: i64 =
+            if request.video_smart_duration || request.video_task_type.as_deref() == Some("edit") {
+                -1
+            } else {
+                i64::from(request.seconds.unwrap_or(5))
+            };
+        let mut body = json!({"model": model, "prompt": prompt, "duration": duration,
             "resolution": native_video_resolution(model, request)});
         // Anyu normalizes historical Auto to an omitted ratio for frame inputs.
         if !frame_mode {
@@ -324,6 +525,30 @@ pub(super) fn native_video_body(
             }
         } else if !urls.is_empty() {
             body["referenceImages"] = json!(urls);
+        }
+        if !frame_mode && !request.reference_video_urls.is_empty() {
+            body["referenceVideos"] = json!(video_urls);
+        }
+        if !frame_mode && !request.reference_audio_urls.is_empty() {
+            body["referenceAudios"] = json!(audio_urls);
+        }
+        if is_xiaok_model
+            && matches!(
+                native_model_base_id(model).as_str(),
+                "happywan" | "seedance-2.5-nsfw"
+            )
+            && let Some(task_type) = request
+                .video_task_type
+                .as_deref()
+                .filter(|value| !value.is_empty())
+        {
+            body["omni_reference_task_type"] = json!(task_type);
+            if task_type == "edit" {
+                body["duration"] = json!(-1);
+            }
+            if matches!(task_type, "edit" | "extend") {
+                body["ratio"] = json!("adaptive");
+            }
         }
         Ok(body)
     }
@@ -706,6 +931,72 @@ mod tests {
 
     fn request(model: &str) -> MediaGenerationRequest {
         serde_json::from_value(json!({"kind": "video", "model": model, "prompt": "A slow camera pan", "count": 1, "seconds": 10})).unwrap()
+    }
+
+    #[test]
+    fn xiaok_reference_payload_preserves_model_and_kind_order() {
+        let mut req = request("happywan");
+        req.video_mode = VideoGenerationMode::Reference;
+        req.reference_video_urls = vec![
+            "https://cdn.test/a.mp4".into(),
+            "https://cdn.test/b.mov".into(),
+        ];
+        req.reference_audio_urls = vec!["https://cdn.test/a.mp3".into()];
+        req.video_task_type = Some("edit".into());
+        req.seconds = None;
+        let body = native_video_body("happywan", &req, &[]).unwrap();
+        assert_eq!(body["model"], "happywan");
+        assert_eq!(body["referenceVideos"], json!(req.reference_video_urls));
+        assert_eq!(body["referenceAudios"], json!(req.reference_audio_urls));
+        assert_eq!(body["duration"], -1);
+        assert_eq!(body["ratio"], "adaptive");
+        assert!(native_video_body("jimeng-sd-2.6", &req, &[]).is_err());
+        req.video_task_type = Some("extend".into());
+        req.seconds = Some(8);
+        assert_eq!(
+            native_video_body("seedance-2.5-nsfw", &req, &[]).unwrap()["duration"],
+            8
+        );
+        req.video_task_type = None;
+        assert!(native_video_body("jimeng-sd-2.0", &req, &[]).is_err());
+        req.reference_video_urls.clear();
+        assert!(native_video_body("seedance-2.5-nsfw", &req, &[]).is_ok());
+        assert!(native_video_body("happywan", &req, &[]).is_err());
+        assert!(native_video_body("Seedance-2.5", &req, &[]).is_err());
+    }
+
+    #[test]
+    fn magi_20_uses_seedance_text_video_json_without_assuming_reference_support() {
+        let req = request("magi-2.0");
+        let body = native_video_body("magi-2.0", &req, &[]).unwrap();
+        assert_eq!(body["model"], "magi-2.0");
+        assert_eq!(body["duration"], 10);
+        assert_eq!(body["resolution"], "720p");
+
+        let mut with_reference = req;
+        with_reference.video_mode = VideoGenerationMode::Reference;
+        with_reference.reference_video_urls = vec!["https://cdn.test/video.mp4".into()];
+        assert!(native_video_body("magi-2.0", &with_reference, &[]).is_err());
+    }
+
+    #[test]
+    fn xiaok_smart_duration_is_model_limited_and_keeps_reference_requirements() {
+        let mut req = request("seedance-2.0-fast-nsfw");
+        req.video_smart_duration = true;
+        let body = native_video_body("seedance-2.0-fast-nsfw", &req, &[]).unwrap();
+        assert_eq!(body["duration"], -1);
+        assert!(validate_native_video_request("seedance-2.0-fast-nsfw", &req, &[]).is_ok());
+
+        let mut req = request("happywan");
+        req.video_smart_duration = true;
+        assert!(validate_native_video_request("happywan", &req, &[]).is_err());
+        req.video_mode = VideoGenerationMode::Reference;
+        req.reference_video_urls = vec!["https://cdn.test/source.mp4".into()];
+        assert!(validate_native_video_request("happywan", &req, &[]).is_ok());
+
+        let mut req = request("jimeng-sd-2.0");
+        req.video_smart_duration = true;
+        assert!(validate_native_video_request("jimeng-sd-2.0", &req, &[]).is_err());
     }
 
     #[test]

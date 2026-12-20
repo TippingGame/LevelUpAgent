@@ -354,7 +354,7 @@ export interface ImageAttachment {
   name: string;
   mimeType: string;
   sizeBytes: number;
-  kind: "image" | "video" | "text" | "document" | "file" | "folder";
+  kind: "image" | "video" | "audio" | "text" | "document" | "file" | "folder";
 }
 
 export interface AttachmentPreview {
@@ -772,6 +772,7 @@ export interface MediaGenerationRequest {
   voice?: string;
   instructions?: string;
   seconds?: number;
+  videoSmartDuration?: boolean;
   videoMode?: VideoGenerationMode;
   videoResolution?: string;
   videoAspectRatio?: string;
@@ -779,6 +780,9 @@ export interface MediaGenerationRequest {
   /** UI source number; attachment 1 is this source, followed by shared references. */
   editSourceImageNumber?: number;
   referenceUrls?: string[];
+  referenceVideoUrls?: string[];
+  referenceAudioUrls?: string[];
+  videoTaskType?: "auto" | "reference" | "edit" | "extend";
   maskAttachmentId?: string;
 }
 

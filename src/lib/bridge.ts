@@ -549,6 +549,18 @@ export async function selectSingleImageReference(): Promise<ImageAttachment | un
   return (await importAttachments(paths))[0];
 }
 
+export async function selectMixedReferences(maximum: number): Promise<ImageAttachment[]> {
+  if (!isDesktop()) return [];
+  const selected = await open({
+    multiple: true,
+    directory: false,
+    filters: [{ name: "Media", extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "mp3", "m4a", "wav", "aac", "flac", "ogg"] }],
+  });
+  const paths = typeof selected === "string" ? [selected] : selected ?? [];
+  if (paths.length > maximum) throw new Error(tr(`最多选择 ${maximum} 个参考文件`, `Select up to ${maximum} files`));
+  return paths.length ? importMediaReferences(paths) : [];
+}
+
 export async function selectVideoReference(): Promise<ImageAttachment[]> {
   if (!isDesktop()) return [];
   const selected = await open({

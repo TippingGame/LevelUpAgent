@@ -57,12 +57,13 @@ import {
   openMediaDirectory,
   selectImageReferences,
   selectVideoReference,
+  selectMixedReferences,
 } from "../lib/bridge";
 import { tr } from "../lib/i18n";
 import { useImageCopy } from "./useImageCopy";
 import { copyText } from "../lib/clipboard";
-import { IMAGE_DIMENSION_OPTIONS, IMAGE_RATIO_OPTIONS, VIDEO_SIZE_OPTIONS, imageModelCapabilities, mediaModelBaseId, mediaModelSupportsExplicitImageMask, selectStudioMediaModel, sortStudioMediaModels, videoModelCapabilities, videoOutputOptions } from "../lib/mediaCapabilities";
-import { createMediaReferenceUrl, imageEditInputs, moveMediaReference, orderedMediaReferenceUrls, type MediaReferenceUrl } from "../lib/mediaReferences";
+import { IMAGE_DIMENSION_OPTIONS, IMAGE_RATIO_OPTIONS, VIDEO_SIZE_OPTIONS, imageModelCapabilities, mediaModelBaseId, mediaModelSupportsExplicitImageMask, selectStudioMediaModel, videoModelCapabilities, videoOutputOptions } from "../lib/mediaCapabilities";
+import { keepVideoReferences, createMediaReferenceUrl, imageEditInputs, moveMediaReference, orderedMediaReferenceUrls, type MediaReferenceUrl } from "../lib/mediaReferences";
 import { createMediaPoller } from "../lib/mediaPolling";
 import { mediaHistoryFilter, type MediaHistoryRange } from "../lib/mediaHistory";
 import type {
@@ -169,8 +170,11 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
   const [imageEditorOpen, setImageEditorOpen] = useState(false);
   const [videoReferences, setVideoReferences] = useState<ImageAttachment[]>([]);
   const [videoReferenceUrls, setVideoReferenceUrls] = useState<MediaReferenceUrl[]>([]);
+  const [videoReferenceVideoUrls, setVideoReferenceVideoUrls] = useState<MediaReferenceUrl[]>([]);
+  const [videoReferenceAudioUrls, setVideoReferenceAudioUrls] = useState<MediaReferenceUrl[]>([]);
   const [videoReferenceSource, setVideoReferenceSource] = useState<"url" | "local">("local");
   const [videoMode, setVideoMode] = useState<VideoGenerationMode>("text");
+  const [videoTaskType, setVideoTaskType] = useState<"auto" | "reference" | "edit" | "extend">("auto");
   const [videoResolution, setVideoResolution] = useState("720p");
   const [videoAspectRatio, setVideoAspectRatio] = useState("16:9");
   const [count, setCount] = useState(1);
@@ -209,7 +213,7 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
   const historyRequestRef = useRef<Record<MediaKind, number>>({ image: 0, video: 0, audio: 0 });
 
   const models = useMemo(
-    () => sortStudioMediaModels((catalog?.models ?? []).filter((model) => model.kind === kind)),
+    () => (catalog?.models ?? []).filter((model) => model.kind === kind),
     [catalog, kind],
   );
   const editInputs = imageEditInputs(imageEditEntries, imageReferences);
@@ -235,15 +239,42 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
   const hasVideoControls = isGrokVideo || isNativeVideo;
   const activeVideoMode: VideoGenerationMode = videoCapabilities.modes.includes(videoMode) ? videoMode : videoCapabilities.modes[0];
   const videoResolutionOptions = videoCapabilities.resolutions;
-  const videoDurationOptions = videoModelCapabilities(videoModelId, activeVideoMode).durations;
-  const videoReferenceMaximum = videoModelCapabilities(videoModelId, activeVideoMode).referenceLimit;
+  const activeCapabilities = videoModelCapabilities(videoModelId, activeVideoMode);
+  const videoReferenceMaximum = activeCapabilities.referenceLimit;
+  const videoReferenceVideoMaximum = activeCapabilities.referenceVideoLimit;
+  const videoReferenceAudioMaximum = activeCapabilities.referenceAudioLimit;
+  const mixedReferences = videoReferenceVideoMaximum > 0;
+  const videoTaskTypes = activeCapabilities.taskTypes;
+  const sourceVideoTask = videoTaskType === "edit" || videoTaskType === "extend";
+  const followReference = isNativeVideo && (activeVideoMode === "image" || activeVideoMode === "first_last" || sourceVideoTask);
+  const videoPromptMaximum = activeCapabilities.maxPromptCharacters;
   const selectedVideoResolution = videoOutputOptions(videoModelId, activeVideoMode, { videoResolution }).resolution;
   const useReferenceUrls = isNativeVideo && videoReferenceSource === "url";
   const enteredVideoUrls = orderedMediaReferenceUrls(videoReferenceUrls);
-  const referenceCount = useReferenceUrls ? enteredVideoUrls.length : videoReferences.length;
+  const enteredReferenceVideoUrls = orderedMediaReferenceUrls(videoReferenceVideoUrls);
+  const enteredReferenceAudioUrls = orderedMediaReferenceUrls(videoReferenceAudioUrls);
+  const localCount = (type: string) => videoReferences.filter((item) => item.kind === type).length;
+  const imageCount = useReferenceUrls ? enteredVideoUrls.length : localCount("image");
+  const videoCount = useReferenceUrls ? enteredReferenceVideoUrls.length : localCount("video");
+  const audioCount = useReferenceUrls ? enteredReferenceAudioUrls.length : localCount("audio");
+  const videoDurationOptions = activeCapabilities.supportsSmartDuration
+    && (!activeCapabilities.smartDurationNeedsVideoRef || videoCount > 0)
+    ? [-1, ...activeCapabilities.durations]
+    : activeCapabilities.durations;
+  const referenceCount = imageCount + videoCount + audioCount;
+  const referenceProblem = sourceVideoTask && !videoCount
+    ? tr("请添加要编辑或延长的视频。", "Add the source video to edit or extend.")
+    : audioCount && activeCapabilities.audioRequiresImage && !imageCount
+      ? tr("即梦 2.0 的音频必须搭配参考图。", "Jimeng 2.0 requires a reference image with audio.")
+      : audioCount && activeCapabilities.audioRequiresImageVideo && !imageCount && !videoCount
+        ? tr("参考音频需搭配图片或视频。", "Add an image or video alongside audio.")
+        : "";
   const videoReferenceReady = !hasVideoControls || activeVideoMode === "text" || (
-    (activeVideoMode === "reference" ? referenceCount > 0 && referenceCount <= videoReferenceMaximum : referenceCount === videoReferenceMaximum)
-    && (useReferenceUrls ? enteredVideoUrls.every(Boolean) : videoReferences.every((item) => item.kind === (activeVideoMode === "video" ? "video" : "image")))
+    (activeVideoMode === "reference"
+      ? imageCount <= videoReferenceMaximum && videoCount <= videoReferenceVideoMaximum && audioCount <= videoReferenceAudioMaximum && referenceCount > 0
+      : referenceCount === videoReferenceMaximum)
+    && !referenceProblem
+    && (!useReferenceUrls || [...enteredVideoUrls, ...enteredReferenceVideoUrls, ...enteredReferenceAudioUrls].every(Boolean))
   );
   const imageDimensions = imageCapabilities.dimensions;
   const imageRatios = imageCapabilities.ratios;
@@ -367,6 +398,7 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
     if (!videoResolutionOptions.includes(videoResolution)) setVideoResolution(videoResolutionOptions[0]);
     if (!videoCapabilities.ratios.includes(videoAspectRatio)) setVideoAspectRatio("16:9");
     if (!videoDurationOptions.includes(seconds)) setSeconds(videoDurationOptions[0]);
+    if (!(activeVideoMode === "reference" && videoTaskTypes.includes(videoTaskType)) && videoTaskType !== "auto") setVideoTaskType("auto");
   }, [kind, videoModelId, activeVideoMode, videoMode]);
 
   useEffect(() => {
@@ -377,10 +409,9 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
 
   useEffect(() => {
     if (kind !== "video") return;
-    const expectedKind = activeVideoMode === "video" ? "video" : "image";
     const maximum = videoReferenceMaximum;
     setVideoReferences((current) => {
-      const retained = current.filter((item) => item.kind === expectedKind).slice(0, maximum);
+      const retained = keepVideoReferences(current, activeVideoMode, activeCapabilities);
       const retainedIds = new Set(retained.map((item) => item.id));
       const discarded = current.filter((item) => !retainedIds.has(item.id));
       void Promise.all(discarded.map((item) => deleteImageAttachment(item.id).catch(() => false)));
@@ -388,10 +419,12 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
     });
     setVideoReferenceUrls((current) => {
       const retained = current.slice(0, maximum);
-      const minimum = activeVideoMode === "first_last" ? 2 : maximum > 0 ? 1 : 0;
+      const minimum = activeVideoMode === "first_last" ? 2 : maximum > 0 && !mixedReferences ? 1 : 0;
       while (retained.length < minimum) retained.push(createMediaReferenceUrl());
       return retained;
     });
+    setVideoReferenceVideoUrls((current) => current.slice(0, videoReferenceVideoMaximum));
+    setVideoReferenceAudioUrls((current) => current.slice(0, videoReferenceAudioMaximum));
   }, [kind, activeVideoMode, selectedModelId]);
 
   useEffect(() => {
@@ -590,7 +623,9 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
     try {
       const incoming = activeVideoMode === "video"
         ? await selectVideoReference()
-        : await selectImageReferences(videoReferenceMaximum, true);
+        : mixedReferences
+          ? await selectMixedReferences(videoReferenceMaximum + videoReferenceVideoMaximum + videoReferenceAudioMaximum)
+          : await selectImageReferences(videoReferenceMaximum, true);
       await acceptVideoReferences(incoming, activeVideoMode);
     } catch (reason) {
       setError(errorText(reason));
@@ -598,39 +633,29 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
   };
 
   const acceptVideoReferences = async (incoming: ImageAttachment[], targetMode: VideoGenerationMode) => {
-    const expectedKind = targetMode === "video" ? "video" : "image";
-    const maximum = videoModelCapabilities(selectedModelId, targetMode).referenceLimit;
-    const compatibleCurrent = videoReferences.filter((item) => item.kind === expectedKind).slice(0, maximum);
-    const ids = new Set(compatibleCurrent.map((item) => item.id));
-    const available = Math.max(0, maximum - compatibleCurrent.length);
-    const accepted = incoming
-      .filter((item) => item.kind === expectedKind && !ids.has(item.id))
-      .slice(0, available);
-    const retainedIds = new Set([...compatibleCurrent, ...accepted].map((item) => item.id));
-    const discarded = [...videoReferences, ...incoming].filter((item) => !retainedIds.has(item.id));
+    const limits = videoModelCapabilities(selectedModelId, targetMode);
+    const all = [...videoReferences, ...incoming];
+    const retained = keepVideoReferences(all, targetMode, limits);
+    const ids = new Set(retained.map((item) => item.id));
+    const discarded = all.filter((item) => !ids.has(item.id));
     setVideoMode(targetMode);
-    setVideoReferences([...compatibleCurrent, ...accepted]);
+    setVideoReferences(retained);
     await Promise.all(discarded.map((item) => deleteImageAttachment(item.id).catch(() => false)));
-    if (incoming.some((item) => item.kind !== expectedKind)) {
-      setError(targetMode === "video"
-        ? tr("视频编辑只接受一个 MP4 视频", "Video editing accepts one MP4 video only")
-        : tr("当前视频模式只接受图片", "The current video mode accepts images only"));
-    } else if (accepted.length < incoming.length) {
-      setError(targetMode === "reference"
-        ? tr(`最多添加 ${maximum} 张视频参考图`, `You can add up to ${maximum} video reference images`)
-        : tr("当前模式只能添加一个参考素材", "The current mode accepts one reference only"));
+    if (incoming.some((item) => !ids.has(item.id))) {
+      setError(tr("部分素材的类型或数量不符合当前模式，已跳过。", "Skipped references that exceed the current mode’s type or count limits."));
     }
   };
 
   const importReferencePaths = async (paths: string[]) => {
     if (kind === "video") {
       if (!hasVideoControls || useReferenceUrls) {
-        setError(tr("请填写 HTTPS 图片地址，或将素材来源切换为本地图片", "Enter HTTPS image URLs or switch the reference source to local images"));
+        setError(tr("请填写 HTTPS 地址，或将素材来源切换为本地文件", "Enter HTTPS URLs or switch to local files"));
         return;
       }
-      const imported = await importMediaReferences(paths.slice(0, Math.max(videoReferenceMaximum, videoModelCapabilities(selectedModelId, "reference").referenceLimit)));
+      const imported = await importMediaReferences(paths.slice(0, videoCapabilities.xiaok ? 70 : Math.max(videoReferenceMaximum, videoModelCapabilities(selectedModelId, "reference").referenceLimit)));
       const containsVideo = imported.some((item) => item.kind === "video");
-      const targetMode: VideoGenerationMode = containsVideo
+      const targetMode: VideoGenerationMode = videoCapabilities.xiaok && imported.some((item) => item.kind === "video" || item.kind === "audio")
+        ? "reference" : containsVideo
         ? "video"
         : activeVideoMode === "first_last" ? "first_last" : isGrokVideo15 || activeVideoMode === "image"
           ? "image"
@@ -736,8 +761,13 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
     setVideoReferenceUrls((current) => {
       if (activeVideoMode === "first_last") return current.map((item) => item.id === id ? { ...item, url: "" } : item);
       const remaining = current.filter((item) => item.id !== id);
+      if (mixedReferences) return remaining;
       return remaining.length > 0 ? remaining : [createMediaReferenceUrl()];
     });
+  };
+  const removeTypedVideoReferenceUrl = (type: "video" | "audio", id: string) => {
+    const update = type === "video" ? setVideoReferenceVideoUrls : setVideoReferenceAudioUrls;
+    update((current) => current.filter((item) => item.id !== id));
   };
 
   const removeImageEditEntry = async (entry: ImageEditEntry) => {
@@ -787,7 +817,7 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
     }
     setError(null);
     const videoHasOutputControls = hasVideoControls && activeVideoMode !== "video";
-    const selectedVideoRatio = isNativeVideo && (activeVideoMode === "image" || activeVideoMode === "first_last") ? "adaptive" : videoAspectRatio;
+    const selectedVideoRatio = followReference ? "adaptive" : videoAspectRatio;
     const videoSizeLabel = videoHasOutputControls ? `${selectedVideoResolution} · ${selectedVideoRatio}` : undefined;
     const base: Omit<MediaGenerationRequest, "prompt"> = {
       kind,
@@ -803,12 +833,16 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
       background: kind === "image" && !minimaxImage && background !== "auto" ? background : undefined,
       voice: kind === "audio" && voice.trim() ? voice.trim() : undefined,
       instructions: kind === "audio" && !grokAudio && instructions.trim() ? instructions.trim() : undefined,
-      seconds: kind === "video" && activeVideoMode !== "video" ? seconds : undefined,
+      seconds: kind === "video" && activeVideoMode !== "video" && videoTaskType !== "edit" && seconds !== -1 ? seconds : undefined,
+      videoSmartDuration: kind === "video" && activeVideoMode !== "video" && seconds === -1,
       videoMode: kind === "video" && hasVideoControls ? activeVideoMode : "text",
       videoResolution: videoHasOutputControls ? selectedVideoResolution : undefined,
       videoAspectRatio: videoHasOutputControls ? selectedVideoRatio : undefined,
       referenceAttachmentIds: [],
       referenceUrls: useReferenceUrls && activeVideoMode !== "text" ? enteredVideoUrls : [],
+      referenceVideoUrls: useReferenceUrls && activeVideoMode === "reference" ? enteredReferenceVideoUrls : [],
+      referenceAudioUrls: useReferenceUrls && activeVideoMode === "reference" ? enteredReferenceAudioUrls : [],
+      videoTaskType: videoTaskTypes.includes(videoTaskType) ? videoTaskType : undefined,
     };
     const tasks = kind === "image"
       ? (imageMode === "generate"
@@ -1050,16 +1084,16 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
                       aria-checked={activeVideoMode === mode}
                       className={activeVideoMode === mode ? "active" : ""}
                       disabled={unsupported}
-                      title={unsupported ? tr("Grok 1.5 仅支持首帧图生成", "Grok 1.5 supports first-frame generation only") : videoModeDescription(mode)}
+                      title={unsupported ? tr("Grok 1.5 仅支持首帧图生成", "Grok 1.5 supports first-frame generation only") : mode === "reference" && videoCapabilities.xiaok ? tr("混合参考", "Mixed references") : videoModeDescription(mode)}
                       onClick={() => changeVideoMode(mode)}
                       key={mode}
                     >
-                      {videoModeLabel(mode)}
+                      {mode === "reference" && videoCapabilities.xiaok ? tr("混合参考", "Mixed references") : videoModeLabel(mode)}
                     </button>
                   );
                 })}
               </div>
-              <small>{videoModeDescription(activeVideoMode)}</small>
+              <small>{mixedReferences ? tr("图片、视频和音频按各自的添加顺序编号。", "Images, videos and audio tracks are numbered separately.") : videoModeDescription(activeVideoMode)}</small>
             </div>
           )}
 
@@ -1069,7 +1103,7 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
                 <div><span>{kind === "image" && imageMode !== "generate" ? tr("修改要求", "Edit instruction") : tr("提示词", "Prompt")} {prompts.length > 1 ? index + 1 : ""}</span>{prompts.length > 1 && <button onClick={() => removePrompt(item.id)} title={tr("删除提示词", "Remove prompt")}><X size={13} /></button>}</div>
                 <textarea
                   value={item.prompt}
-                  maxLength={minimaxImage ? 1500 : isNativeVideo ? 7000 : 32_000}
+                  maxLength={minimaxImage ? 1500 : isNativeVideo ? videoPromptMaximum : 32_000}
                   placeholder={promptPlaceholder(kind, imageMode)}
                   onChange={(event) => updatePrompt(item.id, event.target.value)}
                 />
@@ -1096,7 +1130,7 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
             )}
             {kind === "video" && !hasVideoControls && <label><span>{tr("尺寸 / 比例", "Size / ratio")}</span><select value={size} onChange={(event) => setSize(event.target.value)}>{VIDEO_SIZE_OPTIONS.map((value) => <option value={value} key={value}>{value}</option>)}</select></label>}
             {kind === "video" && hasVideoControls && activeVideoMode !== "video" && <>
-              <label><span>{tr("画面比例", "Aspect ratio")}</span><select disabled={isNativeVideo && (activeVideoMode === "image" || activeVideoMode === "first_last")} value={isNativeVideo && (activeVideoMode === "image" || activeVideoMode === "first_last") ? "adaptive" : videoAspectRatio} onChange={(event) => setVideoAspectRatio(event.target.value)}>{isNativeVideo && (activeVideoMode === "image" || activeVideoMode === "first_last") && <option value="adaptive">{tr("跟随首帧", "Follow first frame")}</option>}{videoCapabilities.ratios.map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
+              <label><span>{tr("画面比例", "Aspect ratio")}</span><select disabled={followReference} value={followReference ? "adaptive" : videoAspectRatio} onChange={(event) => setVideoAspectRatio(event.target.value)}>{followReference && <option value="adaptive">{tr("跟随参考素材", "Follow references")}</option>}{videoCapabilities.ratios.map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
               <label><span>{tr("清晰度", "Resolution")}</span><select value={selectedVideoResolution} onChange={(event) => setVideoResolution(event.target.value)}>{videoResolutionOptions.map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
             </>}
             {kind === "video" && isGrokVideo && activeVideoMode === "video" && <div className="media-inherited-video-size"><span>{tr("尺寸与时长", "Size and duration")}</span><strong>{tr("继承源视频 · 最高 720p", "Inherited from source · up to 720p")}</strong></div>}
@@ -1107,7 +1141,9 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
               <option value="opaque">opaque</option>
             </select></label>}
             {kind !== "video" && !minimaxImage && <label><span>{tr("格式", "Format")}</span><select value={outputFormat} onChange={(event) => setOutputFormat(event.target.value)}>{(kind === "image" ? ["png", "webp", "jpeg"] : grokAudio ? ["mp3", "wav"] : ["mp3", "wav", "aac", "flac", "opus"]).map((value) => <option key={value}>{value}</option>)}</select></label>}
-            {kind === "video" && activeVideoMode !== "video" && <label><span>{tr("时长", "Duration")}</span><select value={seconds} onChange={(event) => setSeconds(Number(event.target.value))}>{videoDurationOptions.map((value) => <option value={value} key={value}>{value}s</option>)}</select></label>}
+            {kind === "video" && activeVideoMode !== "video" && <label><span>{tr("时长", "Duration")}</span><select disabled={videoTaskType === "edit"} value={videoTaskType === "edit" ? -1 : seconds} onChange={(event) => setSeconds(Number(event.target.value))}>{videoTaskType === "edit" && <option value={-1}>{tr("跟随原视频", "Follow source video")}</option>}{videoDurationOptions.map((value) => <option value={value} key={value}>{value === -1 ? tr("智能时长", "Smart duration") : `${value}s`}</option>)}</select></label>}
+          {kind === "video" && activeVideoMode === "reference" && videoTaskTypes.length > 0 && <label><span>{tr("参考任务", "Reference task")}</span><select value={videoTaskType} onChange={(event) => setVideoTaskType(event.target.value as typeof videoTaskType)}>{videoTaskTypes.map((value) => <option value={value} key={value}>{videoTaskTypeLabel(value)}</option>)}</select></label>}
+          {kind === "video" && (videoTaskType === "edit" || videoTaskType === "extend") && <small className="media-reference-order-hint">{videoTaskType === "edit" ? tr("编辑会根据原视频决定时长，必须添加视频参考。", "Editing follows the source video duration. Add a video reference.") : tr("延长需要视频参考，时长表示新增片段长度。", "Extension requires a video reference. Duration is the added segment length.")}</small>}
             <label><span>{tr("每条数量", "Outputs each")}</span><select value={count} onChange={(event) => setCount(Number(event.target.value))}>{Array.from({ length: kind === "image" ? 8 : 4 }, (_, index) => index + 1).map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
             {kind === "audio" && <label><span>{tr("声音", "Voice")}</span><input value={voice} placeholder={grokAudio ? "eve" : tr("留空自动选择", "Automatic when empty")} onChange={(event) => setVoice(event.target.value)} /></label>}
           </div>
@@ -1125,11 +1161,12 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
             </div>
           )}
 
+          {kind === "video" && referenceProblem && <p className="media-reference-order-hint" role="status">{referenceProblem}</p>}
           {isNativeVideo && activeVideoMode !== "text" && <div className="media-reference-row">
-            <label className="media-wide-field media-reference-source"><span>{tr("素材来源", "Reference source")}</span><select value={videoReferenceSource} onChange={(event) => setVideoReferenceSource(event.target.value as "url" | "local")}><option value="url">{tr("公网 HTTPS 图片地址（通用）", "Public HTTPS image URLs")}</option><option value="local">{tr("本地图片（自动上传）", "Local images (automatic upload)")}</option></select></label>
+            <label className="media-wide-field media-reference-source"><span>{tr("素材来源", "Reference source")}</span><select value={videoReferenceSource} onChange={(event) => setVideoReferenceSource(event.target.value as "url" | "local")}><option value="url">{tr("公网 HTTPS 素材地址", "Public HTTPS media URLs")}</option><option value="local">{mixedReferences ? tr("本地素材（自动上传）", "Local media (automatic upload)") : tr("本地图片（自动上传）", "Local images (automatic upload)")}</option></select></label>
             {useReferenceUrls && <>
               <div className="media-reference-heading">
-                <span>{videoReferenceTitle(activeVideoMode)}<small>{tr("使用上游无需登录即可访问的 HTTPS 图片地址", "Use HTTPS image URLs accessible without signing in")}</small></span>
+                <span>{videoReferenceTitle(activeVideoMode)}<small>{tr("使用上游无需登录即可访问的 HTTPS 地址。", "Use HTTPS links the upstream can access without signing in.")}</small></span>
                 {activeVideoMode === "reference" && <button type="button" disabled={videoReferenceUrls.length >= videoReferenceMaximum} onClick={() => setVideoReferenceUrls((current) => [...current, createMediaReferenceUrl()])}><Plus size={14} />{tr("添加地址", "Add URL")}</button>}
               </div>
               <MediaReferenceOrderHint mode={activeVideoMode} />
@@ -1137,19 +1174,35 @@ export function MediaStudio({ active, locale, mediaCatalogRevision, dropActive, 
                 onMove={(id, direction) => setVideoReferenceUrls((current) => moveMediaReference(current, current.findIndex((item) => item.id === id), direction))}
                 onChange={(id, url) => setVideoReferenceUrls((current) => current.map((item) => item.id === id ? { ...item, url } : item))}
                 onRemove={removeVideoReferenceUrl} />
-              {enteredVideoUrls.some((url) => !url) && <p className="media-reference-order-hint">{tr("请填写或移除空白地址后再生成；首尾帧需要两张图片。", "Fill or remove empty URLs before generating; first/last frames require two images.")}</p>}
-              <small>{tr(`最多 ${videoReferenceMaximum} 张；首尾帧与多图参考分别使用`, `Up to ${videoReferenceMaximum} images; frame and multi-reference modes are separate`)}</small>
+              {activeVideoMode === "reference" && videoReferenceVideoMaximum > 0 && <>
+                <div className="media-reference-heading"><span>{tr("参考视频", "Reference videos")}<small>{tr(`最多 ${videoReferenceVideoMaximum} 段`, `Up to ${videoReferenceVideoMaximum} videos`)}</small></span><button type="button" disabled={videoReferenceVideoUrls.length >= videoReferenceVideoMaximum} onClick={() => setVideoReferenceVideoUrls((current) => [...current, createMediaReferenceUrl()])}><Plus size={14} />{tr("添加地址", "Add URL")}</button></div>
+                <MediaReferenceUrlList references={videoReferenceVideoUrls} mode="reference" mediaKind="video"
+                  onMove={(id, direction) => setVideoReferenceVideoUrls((current) => moveMediaReference(current, current.findIndex((item) => item.id === id), direction))}
+                  onChange={(id, url) => setVideoReferenceVideoUrls((current) => current.map((item) => item.id === id ? { ...item, url } : item))}
+                  onRemove={(id) => removeTypedVideoReferenceUrl("video", id)} />
+              </>}
+              {activeVideoMode === "reference" && videoReferenceAudioMaximum > 0 && <>
+                <div className="media-reference-heading"><span>{tr("参考音频", "Reference audio")}<small>{tr(`最多 ${videoReferenceAudioMaximum} 段`, `Up to ${videoReferenceAudioMaximum} audio tracks`)}</small></span><button type="button" disabled={videoReferenceAudioUrls.length >= videoReferenceAudioMaximum} onClick={() => setVideoReferenceAudioUrls((current) => [...current, createMediaReferenceUrl()])}><Plus size={14} />{tr("添加地址", "Add URL")}</button></div>
+                <MediaReferenceUrlList references={videoReferenceAudioUrls} mode="reference" mediaKind="audio"
+                  onMove={(id, direction) => setVideoReferenceAudioUrls((current) => moveMediaReference(current, current.findIndex((item) => item.id === id), direction))}
+                  onChange={(id, url) => setVideoReferenceAudioUrls((current) => current.map((item) => item.id === id ? { ...item, url } : item))}
+                  onRemove={(id) => removeTypedVideoReferenceUrl("audio", id)} />
+              </>}
+              {[...enteredVideoUrls, ...enteredReferenceVideoUrls, ...enteredReferenceAudioUrls].some((url) => !url) && <p className="media-reference-order-hint">{tr("请填写或移除空白地址后再生成；首尾帧需要两张图片。", "Fill or remove empty URLs before generating; first/last frame mode needs two images.")}</p>}
+              <small>{activeVideoMode === "first_last" ? tr("首尾帧模式需要两张图片，不可混入普通参考素材。", "First/last frame mode needs two images and cannot be mixed with other references.") : tr(`最多 ${videoReferenceMaximum} 张图、${videoReferenceVideoMaximum} 段视频和 ${videoReferenceAudioMaximum} 段音频。`, `Up to ${videoReferenceMaximum} images, ${videoReferenceVideoMaximum} videos, and ${videoReferenceAudioMaximum} audio tracks.`)}</small>
             </>}
-            {!useReferenceUrls && <small>{tr("本地图片会随生成请求发送到所选连接；通过 LevelUpAPI 时自动上传，无需配置图床", "Local images are sent to the selected connection; LevelUpAPI uploads them automatically")}</small>}
+            {!useReferenceUrls && !mixedReferences && <small>{tr("本地图片会随生成请求发送到所选连接；通过 LevelUpAPI 时自动上传，无需配置图床", "Local images are sent to the selected connection; LevelUpAPI uploads them automatically")}</small>}
           </div>}
 
           {kind === "video" && hasVideoControls && !useReferenceUrls && activeVideoMode !== "text" && (
             <div className="media-reference-row media-video-reference-row">
               <div className="media-reference-heading">
-                <span>{videoReferenceTitle(activeVideoMode)}<small>{videoReferenceHint(activeVideoMode, pastingReferences)}</small></span>
-                <button disabled={pastingReferences || videoReferences.length >= videoReferenceMaximum} onClick={() => void addVideoReferences()}>
+                <span>{mixedReferences ? tr("参考素材", "References") : videoReferenceTitle(activeVideoMode)}<small>{mixedReferences
+                  ? tr(`最多 ${videoReferenceMaximum} 张图、${videoReferenceVideoMaximum} 段视频、${videoReferenceAudioMaximum} 段音频，生成前自动上传。`, `Up to ${videoReferenceMaximum} images, ${videoReferenceVideoMaximum} videos and ${videoReferenceAudioMaximum} audio tracks. Uploaded before generation.`)
+                  : videoReferenceHint(activeVideoMode, pastingReferences)}</small></span>
+                <button disabled={pastingReferences || videoReferences.length >= videoReferenceMaximum + videoReferenceVideoMaximum + videoReferenceAudioMaximum} onClick={() => void addVideoReferences()}>
                   {pastingReferences ? <LoaderCircle className="spin" size={14} /> : activeVideoMode === "video" ? <Video size={14} /> : <ImagePlus size={14} />}
-                  {activeVideoMode === "video" ? tr("选择视频", "Choose video") : tr("选择图片", "Choose images")}
+                  {activeVideoMode === "video" ? tr("选择视频", "Choose video") : mixedReferences ? tr("选择素材", "Choose media") : tr("选择图片", "Choose images")}
                 </button>
               </div>
               <MediaReferenceOrderHint mode={activeVideoMode} />
@@ -1922,6 +1975,15 @@ function videoReferenceRequirement(mode: VideoGenerationMode) {
   if (mode === "video") return tr("请先添加一个 MP4 源视频", "Add one MP4 source video first");
   if (mode === "reference") return tr("请先添加模型数量限制内的视频参考图", "Add video references within the selected model limit");
   return tr("请先添加一张首帧图", "Add one first-frame image first");
+}
+
+function videoTaskTypeLabel(type: "auto" | "reference" | "edit" | "extend") {
+  return ({
+    auto: tr("自动识别", "Automatic"),
+    reference: tr("参考生成", "Reference generation"),
+    edit: tr("编辑视频", "Edit video"),
+    extend: tr("延长视频", "Extend video"),
+  } as const)[type];
 }
 
 function imageModeDescription(mode: StudioImageMode) {
