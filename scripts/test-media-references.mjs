@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { imageEditInputs, moveMediaReference, orderedMediaReferenceUrls } from "../src/lib/mediaReferences.ts";
+import { imageEditInputs, keepVideoReferences, moveMediaReference, orderedMediaReferenceUrls } from "../src/lib/mediaReferences.ts";
 import { restoreCanvasEditorState } from "../src/lib/canvasEditorState.ts";
 
 test("moving references keeps their payloads and IDs together without changing an in-flight list", () => {
@@ -82,4 +82,11 @@ test("blank URL slots cannot silently change image numbers or first/last frame r
   assert.deepEqual(orderedMediaReferenceUrls(moveMediaReference(references, 1, -1)), [
     "https://example.test/last.png", "https://example.test/first.png",
   ]);
+});
+
+test("mixed references apply individual and combined caps without counting audio as images", () => {
+  const files = ["audio", "audio", "image", "video", "image"].map((kind, index) => ({ kind, id: String(index) }));
+  const limits = { referenceLimit: 2, referenceVideoLimit: 1, referenceAudioLimit: 1, referenceTotalLimit: 3 };
+  assert.deepEqual(keepVideoReferences(files, "reference", limits), [files[0], files[2], files[3]]);
+  assert.deepEqual(keepVideoReferences(files, "video", { ...limits, referenceAudioLimit: 0 }), [files[3]]);
 });

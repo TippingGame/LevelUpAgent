@@ -32,10 +32,22 @@ export const xiaokVideoOptions: Record<string, { minSeconds: number; maxSeconds:
   happywan: { minSeconds: 4, maxSeconds: 45, maxPromptCharacters: 20000, resolutions: ["480p", "720p", "1080p"], images: 50, videos: 10, audios: 10, audioRequiresImage: false, audioRequiresImageVideo: true, editExtend: true, smartDuration: true, smartDurationNeedsVideoRef: true },
 };
 
+const xiaokModelNames = Object.keys(xiaokVideoOptions).sort((left, right) => right.length - left.length);
+
 function xiaokModelBaseId(model: string) {
-  const id = model.trim().replace(/^models\//i, "").toLowerCase();
-  const names = Object.keys(xiaokVideoOptions).sort((left, right) => right.length - left.length);
-  return names.find((name) => id === name || id.startsWith(`${name}-`) || id.startsWith(`${name}/`) || id.startsWith(`${name}_`)) ?? "";
+  const parts = model.trim().toLowerCase().split("/");
+  return xiaokModelNames.find((name) => parts.some((part) =>
+    part === name || part.startsWith(`${name}-`) || part.startsWith(`${name}_`),
+  )) ?? "";
+}
+
+export function videoReferenceFileLimits(model: string) {
+  const id = xiaokModelBaseId(model);
+  return {
+    image: !id ? 20 : id === "happywan" || id.startsWith("jimeng-sd-2.6") ? 30 : 50,
+    video: id === "jimeng-sd-2.0" ? 50 : 200,
+    audio: 15,
+  };
 }
 
 // Resolve capabilities only; requests and saved selections keep the full model ID.
@@ -153,10 +165,14 @@ export function videoModelCapabilities(model: string, mode: VideoGenerationMode 
     : grok ? mode === "reference" ? [4, 8, 10] : [4, 8, 10, 12, 15] : [4, 8, 12];
   const ratios = magi ? ["16:9"] : native ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"];
   const referenceLimit = mode === "text" ? 0 : mode === "first_last" ? 2 : mode === "reference" ? xiaok?.images ?? (version25 ? 30 : native ? 9 : 7) : 1;
+  // Match LevelUpAPI's per-kind and combined limits. Frame modes never take audio or video.
+  const mixed = mode === "reference" && native && modes.includes("reference");
+  const referenceVideoLimit = mixed ? xiaok?.videos ?? (version25 ? 10 : 3) : 0;
+  const referenceAudioLimit = mixed ? xiaok?.audios ?? (version25 ? 10 : 3) : 0;
+  const referenceTotalLimit = mixed && !xiaok && !version25 ? 12 : referenceLimit + referenceVideoLimit + referenceAudioLimit;
   const taskTypes: ("auto" | "reference" | "edit" | "extend")[] = xiaok?.editExtend && mode === "reference" ? ["auto", "reference", "edit", "extend"] : [];
   return { minimax, seedance, grok, grok15, native, xiaok: Boolean(xiaok), modes, resolutions, durations, ratios, referenceLimit, taskTypes,
-    referenceVideoLimit: mode === "reference" ? xiaok?.videos ?? 0 : 0,
-    referenceAudioLimit: mode === "reference" ? xiaok?.audios ?? 0 : 0,
+    referenceVideoLimit, referenceAudioLimit, referenceTotalLimit,
     maxPromptCharacters: xiaok?.maxPromptCharacters ?? (magi ? 32000 : 7000),
     audioRequiresImage: xiaok?.audioRequiresImage ?? false,
     audioRequiresImageVideo: xiaok?.audioRequiresImageVideo ?? false,

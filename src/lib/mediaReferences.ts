@@ -36,7 +36,7 @@ export function imageEditInputs<T extends { id: string; source: { id: string }; 
 /** Preserve per-kind order and limits when the model or generation mode changes. */
 export function keepVideoReferences<T extends { id: string; kind: string }>(
   items: T[], mode: string,
-  limits: { referenceLimit: number; referenceVideoLimit: number; referenceAudioLimit: number },
+  limits: { referenceLimit: number; referenceVideoLimit: number; referenceAudioLimit: number; referenceTotalLimit?: number },
 ) {
   const remaining: Record<string, number> = {
     image: mode === "video" ? 0 : limits.referenceLimit,
@@ -45,7 +45,7 @@ export function keepVideoReferences<T extends { id: string; kind: string }>(
   };
   const seen = new Set<string>();
   return items.filter(({ kind, id }) => {
-    if (seen.has(id) || !(remaining[kind] > 0)) return false;
+    if (seen.size >= (limits.referenceTotalLimit ?? Infinity) || seen.has(id) || !(remaining[kind] > 0)) return false;
     seen.add(id);
     remaining[kind]--;
     return true;

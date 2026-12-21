@@ -151,3 +151,22 @@ test("existing Grok reference mode retains its shorter duration and image limit"
   assert.ok(!grok.modes.includes("first_last"));
   assert.deepEqual(videoModelCapabilities("sora-2").durations, [4, 8, 12]);
 });
+
+test("video and audio uploads are available from the model's reference capabilities only", () => {
+  for (const [model, videos, total] of [
+    ["Seedance-2", 3, 12], ["Seedance-2.5", 10, 50], ["MiniMax-H3", 3, 12],
+    ["doubao-seedance-2-5-260628", 10, 50], ["seedance-2.5-nsfw", 10, 50],
+    ["xiaok/happywan", 10, 70], ["models/jimeng-sd-2.6-flash", 5, 20],
+  ]) {
+    const caps = videoModelCapabilities(model, "reference");
+    assert.equal(caps.referenceVideoLimit, videos, model);
+    assert.equal(caps.referenceAudioLimit, videos, model);
+    assert.equal(caps.referenceTotalLimit, total, model);
+    for (const mode of ["text", "image", "first_last"]) {
+      assert.equal(videoModelCapabilities(model, mode).referenceAudioLimit, 0);
+    }
+  }
+  for (const id of ["magi-2.0", "MiniMax-H3-Max", "sora-2", "grok-imagine-video"]) {
+    assert.equal(videoModelCapabilities(id, "reference").referenceVideoLimit, 0, id);
+  }
+});

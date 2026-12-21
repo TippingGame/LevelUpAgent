@@ -375,7 +375,7 @@ export async function importClipboardImages(files: File[]): Promise<ImageAttachm
 
 export async function importMediaReferences(sourcePaths: string[]): Promise<ImageAttachment[]> {
   if (!isDesktop() || sourcePaths.length === 0) return [];
-  return invoke<ImageAttachment[]>("import_media_references", { sourcePaths: sourcePaths.slice(0, 30) });
+  return invoke<ImageAttachment[]>("import_media_references", { sourcePaths });
 }
 
 export async function importClipboardAttachments(files: File[]): Promise<ImageAttachment[]> {
@@ -549,12 +549,18 @@ export async function selectSingleImageReference(): Promise<ImageAttachment | un
   return (await importAttachments(paths))[0];
 }
 
-export async function selectMixedReferences(maximum: number): Promise<ImageAttachment[]> {
+const referenceExtensions = {
+  image: ["png", "jpg", "jpeg", "webp", "gif"],
+  video: ["mp4", "mov"],
+  audio: ["mp3", "m4a", "wav", "aac", "flac", "ogg"],
+};
+
+export async function selectMixedReferences(maximum: number, kind?: keyof typeof referenceExtensions): Promise<ImageAttachment[]> {
   if (!isDesktop()) return [];
   const selected = await open({
     multiple: true,
     directory: false,
-    filters: [{ name: "Media", extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "mp3", "m4a", "wav", "aac", "flac", "ogg"] }],
+    filters: [{ name: kind ?? "Media", extensions: kind ? referenceExtensions[kind] : Object.values(referenceExtensions).flat() }],
   });
   const paths = typeof selected === "string" ? [selected] : selected ?? [];
   if (paths.length > maximum) throw new Error(tr(`最多选择 ${maximum} 个参考文件`, `Select up to ${maximum} files`));

@@ -131,3 +131,34 @@
   .media-history-tools { justify-content: flex-start; }
   .media-history-search { max-width: none; }
 }
+
+.media-reference-heading.media-reference-pickers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.media-reference-heading.media-reference-pickers > button {
+  min-width: 0;
+  height: auto;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 2px;
+  gap: 3px;
+}
+.media-reference-pickers > button > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.media-reference-pickers > button > small {
+  color: var(--muted);
+  font-size: var(--font-compact);
+  font-variant-numeric: tabular-nums;
+}
+.media-reference-pickers > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.media-reference-summary { margin-top: 6px; }

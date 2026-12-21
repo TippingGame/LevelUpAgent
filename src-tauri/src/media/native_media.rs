@@ -338,7 +338,8 @@ pub(super) fn validate_native_video_request(
         ));
     }
     if video_count + audio_count > 0
-        && (xiaok.is_none() || request.video_mode != VideoGenerationMode::Reference)
+        && (request.video_mode != VideoGenerationMode::Reference
+            || !(seedance || is_minimax_video_model(model)))
     {
         return Err("Video and audio require a supported mixed reference mode".to_owned());
     }
@@ -394,8 +395,17 @@ pub(super) fn validate_native_video_request(
                     "{model} audio references require at least one image or video reference"
                 ));
             }
-        } else if image_count > if version_25 { 30 } else { 9 } {
-            return Err(format!("{model} has too many reference images"));
+        } else {
+            let (images, media, total) = if version_25 { (30, 10, 50) } else { (9, 3, 12) };
+            if image_count > images
+                || video_count > media
+                || audio_count > media
+                || image_count + video_count + audio_count > total
+            {
+                return Err(format!(
+                    "{model} exceeds its image, video, audio or total reference limit"
+                ));
+            }
         }
     }
     Ok(())
@@ -413,7 +423,7 @@ pub(super) fn uses_direct_minimax_media(provider: &MediaProvider) -> bool {
         })
 }
 
-/// Publish local images once before starting parallel jobs. The API's reference
+/// Publish local media once before starting parallel jobs. The API's reference
 /// endpoint returns expiring public URLs that compatible upstreams can fetch.
 pub(super) async fn upload_video_references(
     client: &Client,
@@ -459,13 +469,19 @@ pub(super) fn native_video_body(
     references: &[ManagedReference],
 ) -> Result<Value, String> {
     validate_native_video_request(model, request, references)?;
-    let urls = if references.is_empty() {
-        request.reference_urls.clone()
-    } else {
-        references.iter().map(reference_data_url).collect()
-    };
-    let video_urls = request.reference_video_urls.clone();
-    let audio_urls = request.reference_audio_urls.clone();
+    let mut urls = request.reference_urls.clone();
+    let mut video_urls = request.reference_video_urls.clone();
+    let mut audio_urls = request.reference_audio_urls.clone();
+    // The direct MiniMax connection uses inline media. Gateway uploads already have URLs.
+    for reference in references {
+        let list = match reference.kind {
+            AttachmentKind::Image => &mut urls,
+            AttachmentKind::Video => &mut video_urls,
+            AttachmentKind::Audio => &mut audio_urls,
+            _ => return Err("Unsupported media reference".to_owned()),
+        };
+        list.push(reference_data_url(reference));
+    }
     let frame_mode = matches!(
         request.video_mode,
         VideoGenerationMode::Image | VideoGenerationMode::FirstLast
@@ -495,6 +511,16 @@ pub(super) fn native_video_body(
             "type": "image_url", "image_url": {"url": url},
             "role": if frame_mode { if index == 0 { "first_frame" } else { "last_frame" } } else { "reference_image" }
         })));
+        content.extend(video_urls.iter().map(|url| {
+            json!({
+                "type": "video_url", "video_url": {"url": url}, "role": "reference_video"
+            })
+        }));
+        content.extend(audio_urls.iter().map(|url| {
+            json!({
+                "type": "audio_url", "audio_url": {"url": url}, "role": "reference_audio"
+            })
+        }));
         Ok(
             json!({"model": model, "content": content, "duration": request.seconds.unwrap_or(5),
             "resolution": native_video_resolution(model, request).to_ascii_uppercase(),
@@ -577,23 +603,27 @@ pub(super) async fn create_native_video(
         // Native content/role fields belong only to MiniMax's direct API.
         let content = body["content"].as_array().unwrap();
         let prompt = content[0]["text"].clone();
-        let urls: Vec<Value> = content
-            .iter()
-            .skip(1)
-            .map(|item| item["image_url"]["url"].clone())
-            .collect();
+        let urls = &request.reference_urls;
         body.as_object_mut().unwrap().remove("content");
         body["prompt"] = prompt;
         if matches!(
             request.video_mode,
             VideoGenerationMode::Image | VideoGenerationMode::FirstLast
         ) {
-            body["first_image"] = urls[0].clone();
+            body["first_image"] = json!(urls[0]);
             if urls.len() == 2 {
-                body["last_image"] = urls[1].clone();
+                body["last_image"] = json!(urls[1]);
             }
-        } else if !urls.is_empty() {
-            body["referenceImages"] = json!(urls);
+        } else {
+            if !urls.is_empty() {
+                body["referenceImages"] = json!(urls);
+            }
+            if !request.reference_video_urls.is_empty() {
+                body["referenceVideos"] = json!(request.reference_video_urls);
+            }
+            if !request.reference_audio_urls.is_empty() {
+                body["referenceAudios"] = json!(request.reference_audio_urls);
+            }
         }
     }
     if is_minimax_video_model(model)
@@ -962,7 +992,40 @@ mod tests {
         req.reference_video_urls.clear();
         assert!(native_video_body("seedance-2.5-nsfw", &req, &[]).is_ok());
         assert!(native_video_body("happywan", &req, &[]).is_err());
-        assert!(native_video_body("Seedance-2.5", &req, &[]).is_err());
+        assert!(native_video_body("Seedance-2.5", &req, &[]).is_ok());
+    }
+
+    #[test]
+    fn gateway_video_families_keep_media_kinds_and_combined_limits() {
+        let mut req = request("Seedance-2");
+        req.video_mode = VideoGenerationMode::Reference;
+        req.reference_video_urls = vec!["https://cdn.test/motion.mp4".into()];
+        req.reference_audio_urls = vec!["https://cdn.test/beat.wav".into()];
+        for model in [
+            "Seedance-2",
+            "Seedance-2.5",
+            "doubao-seedance-2-5-260628",
+            "xiaok/happywan",
+        ] {
+            let body = native_video_body(model, &req, &[]).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["referenceVideos"], json!(req.reference_video_urls));
+            assert_eq!(body["referenceAudios"], json!(req.reference_audio_urls));
+        }
+        let body = native_video_body("MiniMax-H3", &req, &[]).unwrap();
+        assert_eq!(
+            body["content"][1]["video_url"]["url"],
+            req.reference_video_urls[0]
+        );
+        assert_eq!(
+            body["content"][2]["audio_url"]["url"],
+            req.reference_audio_urls[0]
+        );
+        assert!(native_video_body("MiniMax-H3-Max", &req, &[]).is_err());
+        req.reference_urls = vec!["https://cdn.test/a.png".into(); 9];
+        req.reference_video_urls = vec!["https://cdn.test/motion.mp4".into(); 3];
+        assert!(native_video_body("Seedance-2", &req, &[]).is_err());
+        assert!(native_video_body("Seedance-2.5", &req, &[]).is_ok());
     }
 
     #[test]

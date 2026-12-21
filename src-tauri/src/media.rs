@@ -5369,6 +5369,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn video_studio_imports_and_uploads_video_and_audio_before_json_submission() {
+        for model in ["happywan", "Seedance-2", "MiniMax-H3"] {
+            let (base_url, server) = mock_sequence_inspecting(
+                vec![
+                    MockResponse {
+                        method: "POST",
+                        path: "/v1/media/references",
+                        status: 201,
+                        content_type: "application/json",
+                        body: br#"{"url":"https://cdn.test/pan.mp4"}"#.to_vec(),
+                    },
+                    MockResponse {
+                        method: "POST",
+                        path: "/v1/media/references",
+                        status: 201,
+                        content_type: "application/json",
+                        body: br#"{"url":"https://cdn.test/beat.wav"}"#.to_vec(),
+                    },
+                    MockResponse {
+                        method: "POST",
+                        path: "/v1/videos",
+                        status: 200,
+                        content_type: "application/json",
+                        body: br#"{"task_id":"mixed-1"}"#.to_vec(),
+                    },
+                ],
+                move |index, bytes| {
+                    let text = String::from_utf8_lossy(bytes);
+                    if index < 2 {
+                        assert!(text.contains("multipart/form-data"));
+                        assert!(text.contains(model));
+                        assert!(text.contains(if index == 0 { "video/mp4" } else { "audio/wav" }));
+                    } else {
+                        assert!(text.contains("application/json"));
+                        let body: Value =
+                            serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                        assert_eq!(body["model"], model);
+                        assert_eq!(body["referenceVideos"], json!(["https://cdn.test/pan.mp4"]));
+                        assert_eq!(
+                            body["referenceAudios"],
+                            json!(["https://cdn.test/beat.wav"])
+                        );
+                        assert!(body.get("referenceImages").is_none());
+                    }
+                },
+            );
+            let mut provider = provider("gateway", model);
+            provider.profile.base_url = format!("{base_url}/v1");
+            let selection = MediaSelection {
+                provider,
+                model: model.into(),
+                protocol: ProviderProtocol::OpenaiChat,
+            };
+            let (root, database) = temp_storage("mixed-uploads");
+            let mut request = request(MediaKind::Video, 1);
+            request.video_mode = VideoGenerationMode::Reference;
+            let storage = root.join("attachments");
+            let mut references = vec![];
+            for (name, data) in [
+                (
+                    "pan.mp4",
+                    &b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"[..],
+                ),
+                ("beat.wav", &b"RIFF\x24\x00\x00\x00WAVEfmt "[..]),
+            ] {
+                let path = root.join(name);
+                std::fs::write(&path, data).unwrap();
+                let file = crate::attachment::import_media_reference(&storage, &path).unwrap();
+                references
+                    .push(crate::attachment::read_managed_reference(&storage, &file.id).unwrap());
+            }
+            let result = generate_batch(
+                &Client::new(),
+                &root.join("media"),
+                &database,
+                &selection,
+                &request,
+                None,
+                &references,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.assets.len(), 1);
+            server.join().unwrap();
+            drop(database);
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[tokio::test]
     async fn failed_reference_upload_never_submits_a_video_job() {
         let (base_url, server) = mock_sequence(vec![MockResponse {
             method: "POST",
