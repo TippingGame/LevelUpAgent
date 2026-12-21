@@ -58,6 +58,19 @@ pub(super) fn native_model_base_id(model: &str) -> String {
         .replace("seedance2", "seedance-2")
         .replace("seedance-2-0-", "seedance-2.0-")
         .replace("seedance-2-5-", "seedance-2.5-");
+    // Display names choose the request format. Keep the public ID on the wire.
+    let display = id.rsplit('/').next().unwrap_or(&id).trim();
+    if let Some(variant) = display
+        .strip_prefix("即梦-")
+        .and_then(|name| name.strip_suffix("-video"))
+        && matches!(variant, "2.0" | "2.5" | "2.5-flash" | "2.6" | "2.6-flash")
+    {
+        return format!("jimeng-sd-{variant}");
+    }
+    if display == "magi-2.0" || display.starts_with("magi-2.0-") || display.starts_with("magi-2.0_")
+    {
+        return "magi-2.0".to_owned();
+    }
     [
         "jimeng-sd-2.6-flash",
         "jimeng-sd-2.5-flash",
@@ -961,6 +974,40 @@ mod tests {
 
     fn request(model: &str) -> MediaGenerationRequest {
         serde_json::from_value(json!({"kind": "video", "model": model, "prompt": "A slow camera pan", "count": 1, "seconds": 10})).unwrap()
+    }
+
+    #[test]
+    fn seedance_display_ids_use_native_json_and_retain_the_public_name() {
+        for (model, family) in [
+            ("即梦-2.5-Video", "jimeng-sd-2.5"),
+            ("即梦-2.5-Flash-Video", "jimeng-sd-2.5-flash"),
+            ("HappyWan-Video", "happywan"),
+            ("Magi-2.0-Video", "magi-2.0"),
+            ("xiaok/即梦-2.6-FLASH-VIDEO", "jimeng-sd-2.6-flash"),
+            ("xiaok/Magi-2.0-Video", "magi-2.0"),
+        ] {
+            assert_eq!(native_model_base_id(model), family);
+            assert!(is_seedance_video_model(model));
+            let mut req = request(model);
+            req.seconds = Some(5);
+            req.video_resolution = Some("720p".into());
+            let body = native_video_body(model, &req, &[]).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["duration"], 5);
+            assert_eq!(body["resolution"], "720p");
+            req.video_mode = VideoGenerationMode::Reference;
+            req.reference_video_urls = vec!["https://cdn.test/pan.mp4".into()];
+            req.reference_audio_urls = vec!["https://cdn.test/beat.wav".into()];
+            if family == "magi-2.0" {
+                assert!(native_video_body(model, &req, &[]).is_err());
+            } else {
+                let body = native_video_body(model, &req, &[]).unwrap();
+                assert_eq!(body["referenceVideos"], json!(req.reference_video_urls));
+                assert_eq!(body["referenceAudios"], json!(req.reference_audio_urls));
+            }
+        }
+        assert!(!is_seedance_video_model("即梦-2.50-Video"));
+        assert!(!is_seedance_video_model("即梦-2.0-Flash-Video"));
     }
 
     #[test]

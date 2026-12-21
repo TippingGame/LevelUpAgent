@@ -34,8 +34,11 @@ export const xiaokVideoOptions: Record<string, { minSeconds: number; maxSeconds:
 
 const xiaokModelNames = Object.keys(xiaokVideoOptions).sort((left, right) => right.length - left.length);
 
+// Resolve controls only. Keep the public model ID in requests and saved selections.
 function xiaokModelBaseId(model: string) {
-  const parts = model.trim().toLowerCase().split("/");
+  const parts = model.trim().toLowerCase().split("/").map((part) => part.trim());
+  const display = parts[parts.length - 1].match(/^即梦-(2\.0|2\.[56](?:-flash)?)-video$/);
+  if (display) return `jimeng-sd-${display[1]}`;
   return xiaokModelNames.find((name) => parts.some((part) =>
     part === name || part.startsWith(`${name}-`) || part.startsWith(`${name}_`),
   )) ?? "";
@@ -144,7 +147,7 @@ export function videoModelCapabilities(model: string, mode: VideoGenerationMode 
   const xiaokId = xiaokModelBaseId(model);
   const xiaok = xiaokVideoOptions[xiaokId];
   const minimax = /^minimax-h3(?:-max)?$/.test(id);
-  const magi = /^magi-2\.0(?:$|[-/_])/.test(model.trim().replace(/^models\//i, "").toLowerCase());
+  const magi = /(?:^|\/\s*)magi-2\.0(?:$|[-/_])/i.test(model.trim());
   const seedance = /^seedance-2(?:\.0|\.5)?$/.test(id) || Boolean(xiaok) || magi;
   const grok = id.startsWith("grok-imagine-video");
   const max = id.endsWith("-max");

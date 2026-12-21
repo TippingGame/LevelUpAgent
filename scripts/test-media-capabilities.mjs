@@ -152,6 +152,22 @@ test("existing Grok reference mode retains its shorter duration and image limit"
   assert.deepEqual(videoModelCapabilities("sora-2").durations, [4, 8, 12]);
 });
 
+test("Seedance display aliases use the same video settings as their XiaoK IDs", () => {
+  for (const [alias, model] of [
+    ["即梦-2.0-Video", "jimeng-sd-2.0"], ["即梦-2.5-Video", "jimeng-sd-2.5"],
+    ["即梦-2.5-Flash-Video", "jimeng-sd-2.5-flash"], ["即梦-2.6-Video", "jimeng-sd-2.6"],
+    ["xiaok/即梦-2.6-Flash-Video", "jimeng-sd-2.6-flash"], ["HappyWan-Video", "happywan"],
+    ["Magi-2.0-Video", "magi-2.0"], ["xiaok/Magi-2.0-Video", "magi-2.0"],
+  ]) {
+    for (const mode of ["text", "image", "first_last", "reference"]) {
+      assert.deepEqual(videoModelCapabilities(alias, mode), videoModelCapabilities(model, mode), alias);
+    }
+  }
+  for (const model of ["即梦-2.50-Video", "即梦-2.0-Flash-Video", "非即梦-2.5-Video"]) {
+    assert.equal(videoModelCapabilities(model).native, false);
+  }
+});
+
 test("video and audio uploads are available from the model's reference capabilities only", () => {
   for (const [model, videos, total] of [
     ["Seedance-2", 3, 12], ["Seedance-2.5", 10, 50], ["MiniMax-H3", 3, 12],
