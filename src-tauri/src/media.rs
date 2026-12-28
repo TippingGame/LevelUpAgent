@@ -2085,6 +2085,25 @@ fn checked_video_status(task: &Value, submission: bool) -> Result<MediaStatus, S
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    if matches!(
+        raw.as_str(),
+        "submission_unknown" | "reconciliation_required"
+    ) {
+        let message = provider_message(task).unwrap_or_else(|| {
+            "Video submission needs reconciliation. Contact support before retrying.".to_owned()
+        });
+        let task_id = ["task_id", "id", "request_id", "requestId"]
+            .iter()
+            .find_map(|key| {
+                task.get(key)
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+            });
+        return Err(match task_id {
+            Some(id) => format!("{message} (gateway task ID: {id})"),
+            None => message,
+        });
+    }
     if !(matches!(
         raw.as_str(),
         "queued"

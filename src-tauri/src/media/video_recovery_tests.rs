@@ -23,6 +23,26 @@ fn submission_keeps_nested_task_state_and_never_invents_progress() {
     assert_eq!(parse_progress(&json!({"progress":-5})), None);
 }
 
+#[test]
+fn unresolved_gateway_video_submission_preserves_error_and_task_id() {
+    for status in ["submission_unknown", "reconciliation_required"] {
+        let result = compatible_video_job(&json!({
+            "id": "media_gateway_task_123",
+            "model": "HappyWan-Video",
+            "status": status,
+            "error": "Video submission outcome is unknown; contact support before retrying"
+        }));
+        let error = match result {
+            Ok(_) => panic!("unresolved submission status must be reported as an error"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("contact support before retrying"), "{error}");
+        assert!(error.contains("media_gateway_task_123"), "{error}");
+        assert!(!error.contains("missing or unknown task status"), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn completed_submission_survives_restart_and_download_failure_without_polling_or_resubmitting()
  {
