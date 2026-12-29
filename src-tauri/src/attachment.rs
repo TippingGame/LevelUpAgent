@@ -1020,7 +1020,7 @@ fn decode_attachment_text(bytes: &[u8]) -> Result<crate::text_encoding::DecodedT
 fn unsupported_binary_format(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 3
         && bytes[0] == b'P'
-        && matches!(bytes[1], b'4' | b'5' | b'6')
+        && matches!(bytes[1], b'4'..=b'6')
         && bytes[2].is_ascii_whitespace()
     {
         Some("a binary Netpbm image")
