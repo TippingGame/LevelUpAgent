@@ -48,6 +48,29 @@ fn xiaok_video_limits(model: &str) -> Option<XiaoKVideoLimits> {
     })
 }
 
+fn jimeng_display_model_base(display: &str) -> Option<String> {
+    let model = display.strip_prefix("即梦-")?;
+    let model = model.strip_prefix("seedance-").unwrap_or(model);
+    let model = model.strip_suffix("-video").unwrap_or(model);
+    let (version, variant) = model
+        .strip_suffix("-flash")
+        .map(|version| (version, "-flash"))
+        .unwrap_or((model, ""));
+    let mut version_parts = version.split('.');
+    let major = version_parts.next()?;
+    let minor = version_parts.next()?;
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|byte| byte.is_ascii_digit())
+        || !minor.bytes().all(|byte| byte.is_ascii_digit())
+        || version_parts.next().is_some()
+        || (variant == "-flash" && version == "2.0")
+    {
+        return None;
+    }
+    Some(format!("jimeng-sd-{version}{variant}"))
+}
+
 // Longest known variant wins. Only capability checks use this base ID;
 // catalog entries, requests, and saved assets retain the complete alias.
 pub(super) fn native_model_base_id(model: &str) -> String {
@@ -60,12 +83,11 @@ pub(super) fn native_model_base_id(model: &str) -> String {
         .replace("seedance-2-5-", "seedance-2.5-");
     // Display names choose the request format. Keep the public ID on the wire.
     let display = id.rsplit('/').next().unwrap_or(&id).trim();
-    if let Some(variant) = display
-        .strip_prefix("即梦-")
-        .and_then(|name| name.strip_suffix("-video"))
-        && matches!(variant, "2.0" | "2.5" | "2.5-flash" | "2.6" | "2.6-flash")
-    {
-        return format!("jimeng-sd-{variant}");
+    if let Some(base) = jimeng_display_model_base(display) {
+        return base;
+    }
+    if is_jimeng_video_model_id(display) {
+        return display.to_owned();
     }
     if display == "magi-2.0" || display.starts_with("magi-2.0-") || display.starts_with("magi-2.0_")
     {
@@ -128,7 +150,44 @@ pub(super) fn is_seedance_video_model(model: &str) -> bool {
     matches!(id.as_str(), "seedance-2" | "seedance-2.0" | "seedance-2.5")
         || id == "magi-2.0"
         || id.starts_with("magi-2.0-")
+        || (id.starts_with("jimeng-sd-") && is_jimeng_video_model_id(&id))
         || xiaok_video_limits(model).is_some()
+}
+
+fn is_jimeng_video_model_id(id: &str) -> bool {
+    let Some(version) = id.strip_prefix("jimeng-sd-") else {
+        return false;
+    };
+    let mut segments = version.split('-');
+    let Some(number) = segments.next() else {
+        return false;
+    };
+    if !segments.all(|segment| {
+        !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    }) {
+        return false;
+    }
+    let mut parts = number.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    !major.is_empty()
+        && !minor.is_empty()
+        && major.bytes().all(|byte| byte.is_ascii_digit())
+        && minor.bytes().all(|byte| byte.is_ascii_digit())
+        && parts.next().is_none()
+}
+
+fn is_generic_xiaok_video_model(model: &str) -> bool {
+    let id = native_model_base_id(model);
+    (id.starts_with("jimeng-sd-")
+        && is_jimeng_video_model_id(&id)
+        && xiaok_video_limits(model).is_none())
+        || id == "magi-2.0"
+        || id.starts_with("magi-2.0-")
 }
 
 fn model_video_resolution(model: &str) -> Option<String> {
@@ -163,7 +222,8 @@ fn native_video_resolution(model: &str, request: &MediaGenerationRequest) -> Str
         .map(str::to_ascii_lowercase)
         .or_else(|| model_video_resolution(model))
         .unwrap_or_else(|| {
-            if xiaok_video_limits(model).is_some()
+            if is_generic_xiaok_video_model(model)
+                || xiaok_video_limits(model).is_some()
                 || native_model_base_id(model).starts_with("magi-2.0")
             {
                 "720p"
@@ -236,6 +296,7 @@ pub(super) fn validate_native_video_request(
     validate_video_references(request, references)?;
     let id = native_model_base_id(model);
     let seedance = is_seedance_video_model(model);
+    let generic_xiaok = is_generic_xiaok_video_model(model);
     let max = id.ends_with("-max");
     let version_25 = id.ends_with("2.5");
     let seconds = request.seconds.unwrap_or(5);
@@ -243,7 +304,7 @@ pub(super) fn validate_native_video_request(
     let max_prompt_characters = xiaok
         .map(|limits| limits.max_prompt_characters)
         .unwrap_or(7000);
-    if request.prompt.chars().count() > max_prompt_characters {
+    if !generic_xiaok && request.prompt.chars().count() > max_prompt_characters {
         return Err(format!(
             "This video model supports prompts up to {max_prompt_characters} characters"
         ));
@@ -290,7 +351,8 @@ pub(super) fn validate_native_video_request(
     {
         return Err("Magi 2.0 reference-media capabilities are not documented".to_owned());
     }
-    if task_type != "edit"
+    if !generic_xiaok
+        && task_type != "edit"
         && !request.video_smart_duration
         && !(min_seconds..=max_seconds).contains(&seconds)
     {
@@ -299,7 +361,9 @@ pub(super) fn validate_native_video_request(
         ));
     }
     let resolution = native_video_resolution(model, request);
-    let supported = if let Some(limits) = xiaok {
+    let supported = if generic_xiaok {
+        true
+    } else if let Some(limits) = xiaok {
         limits.resolutions.contains(&resolution.as_str())
     } else if seedance {
         matches!(resolution.as_str(), "480p" | "720p" | "1080p")
@@ -317,6 +381,20 @@ pub(super) fn validate_native_video_request(
         return Err(format!("{model} does not support resolution {resolution}"));
     }
     let ratio = request.video_aspect_ratio.as_deref().unwrap_or("16:9");
+    if generic_xiaok
+        && (request.video_mode != VideoGenerationMode::Text
+            || !references.is_empty()
+            || !request.reference_urls.is_empty()
+            || !request.reference_video_urls.is_empty()
+            || !request.reference_audio_urls.is_empty())
+    {
+        return Err(
+            "Reference-media capabilities for this XiaoK model are not documented".to_owned(),
+        );
+    }
+    if generic_xiaok && seconds == 0 {
+        return Err("Video duration must be a positive number of seconds".to_owned());
+    }
     if !matches!(
         ratio,
         "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "adaptive"
@@ -981,6 +1059,9 @@ mod tests {
         for (model, family) in [
             ("即梦-2.5-Video", "jimeng-sd-2.5"),
             ("即梦-2.5-Flash-Video", "jimeng-sd-2.5-flash"),
+            ("即梦-Seedance-2.6", "jimeng-sd-2.6"),
+            ("即梦-Seedance-2.6-Flash", "jimeng-sd-2.6-flash"),
+            ("即梦-Seedance-2.6-Flash-Video", "jimeng-sd-2.6-flash"),
             ("HappyWan-Video", "happywan"),
             ("Magi-2.0-Video", "magi-2.0"),
             ("xiaok/即梦-2.6-FLASH-VIDEO", "jimeng-sd-2.6-flash"),
@@ -1006,8 +1087,45 @@ mod tests {
                 assert_eq!(body["referenceAudios"], json!(req.reference_audio_urls));
             }
         }
-        assert!(!is_seedance_video_model("即梦-2.50-Video"));
+        assert!(!is_seedance_video_model("即梦-2.5.0-Video"));
         assert!(!is_seedance_video_model("即梦-2.0-Flash-Video"));
+    }
+
+    #[test]
+    fn jimeng_family_names_discover_future_models_without_guessing_capabilities() {
+        for (model, expected_base) in [
+            ("即梦-Seedance-2.7", "jimeng-sd-2.7"),
+            ("即梦-Seedance-2.7-Flash", "jimeng-sd-2.7-flash"),
+            ("xiaok/jimeng-sd-2.7", "jimeng-sd-2.7"),
+            ("xiaok/jimeng-sd-2.7-turbo", "jimeng-sd-2.7-turbo"),
+        ] {
+            assert_eq!(native_model_base_id(model), expected_base);
+            assert!(is_seedance_video_model(model));
+            assert!(is_generic_xiaok_video_model(model));
+            assert_eq!(classify_media_model(model)[0].0, MediaKind::Video);
+            let mut req = request(model);
+            req.seconds = Some(20);
+            let body = native_video_body(model, &req, &[]).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["duration"], 20);
+            assert_eq!(body["resolution"], "720p");
+
+            req.video_mode = VideoGenerationMode::Reference;
+            req.reference_urls = vec!["https://cdn.test/reference.png".into()];
+            assert!(
+                native_video_body(model, &req, &[])
+                    .unwrap_err()
+                    .contains("capabilities for this XiaoK model are not documented")
+            );
+        }
+        for model in [
+            "jimeng-sd-2.x",
+            "jimeng-sd-2.7-",
+            "not-jimeng-sd-2.7",
+            "即梦-Seedance-2.7-preview",
+        ] {
+            assert!(!is_seedance_video_model(model), "{model}");
+        }
     }
 
     #[test]

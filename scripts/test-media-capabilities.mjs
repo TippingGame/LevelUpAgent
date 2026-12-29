@@ -156,6 +156,7 @@ test("Seedance display aliases use the same video settings as their XiaoK IDs", 
   for (const [alias, model] of [
     ["即梦-2.0-Video", "jimeng-sd-2.0"], ["即梦-2.5-Video", "jimeng-sd-2.5"],
     ["即梦-2.5-Flash-Video", "jimeng-sd-2.5-flash"], ["即梦-2.6-Video", "jimeng-sd-2.6"],
+    ["即梦-Seedance-2.6", "jimeng-sd-2.6"], ["即梦-Seedance-2.6-Flash", "jimeng-sd-2.6-flash"],
     ["xiaok/即梦-2.6-Flash-Video", "jimeng-sd-2.6-flash"], ["HappyWan-Video", "happywan"],
     ["Magi-2.0-Video", "magi-2.0"], ["xiaok/Magi-2.0-Video", "magi-2.0"],
   ]) {
@@ -163,8 +164,16 @@ test("Seedance display aliases use the same video settings as their XiaoK IDs", 
       assert.deepEqual(videoModelCapabilities(alias, mode), videoModelCapabilities(model, mode), alias);
     }
   }
-  for (const model of ["即梦-2.50-Video", "即梦-2.0-Flash-Video", "非即梦-2.5-Video"]) {
+  for (const model of ["即梦-2.5.0-Video", "即梦-2.0-Flash-Video", "非即梦-2.5-Video"]) {
     assert.equal(videoModelCapabilities(model).native, false);
+  }
+  for (const model of ["即梦-Seedance-2.7", "即梦-Seedance-2.7-Flash", "xiaok/jimeng-sd-2.7", "xiaok/jimeng-sd-2.7-turbo"]) {
+    const capabilities = videoModelCapabilities(model);
+    assert.equal(capabilities.native, true);
+    assert.equal(capabilities.xiaok, true);
+    assert.deepEqual(capabilities.modes, ["text"]);
+    assert.deepEqual(capabilities.resolutions, ["720p"]);
+    assert.deepEqual(capabilities.durations, [5]);
   }
 });
 

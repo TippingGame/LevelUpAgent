@@ -37,11 +37,13 @@ const xiaokModelNames = Object.keys(xiaokVideoOptions).sort((left, right) => rig
 // Resolve controls only. Keep the public model ID in requests and saved selections.
 function xiaokModelBaseId(model: string) {
   const parts = model.trim().toLowerCase().split("/").map((part) => part.trim());
-  const display = parts[parts.length - 1].match(/^即梦-(2\.0|2\.[56](?:-flash)?)-video$/);
-  if (display) return `jimeng-sd-${display[1]}`;
-  return xiaokModelNames.find((name) => parts.some((part) =>
+  const display = parts[parts.length - 1].match(/^即梦-(?:seedance-)?(\d+\.\d+)(-flash)?(-video)?$/);
+  if (display && !(display[2] && display[1] === "2.0")) return `jimeng-sd-${display[1]}${display[2] ?? ""}`;
+  const known = xiaokModelNames.find((name) => parts.some((part) =>
     part === name || part.startsWith(`${name}-`) || part.startsWith(`${name}_`),
-  )) ?? "";
+  ));
+  if (known) return known;
+  return parts.find((part) => /^jimeng-sd-\d+\.\d+(?:-[a-z0-9]+)*$/.test(part)) ?? "";
 }
 
 export function videoReferenceFileLimits(model: string) {
@@ -148,35 +150,36 @@ export function videoModelCapabilities(model: string, mode: VideoGenerationMode 
   const xiaok = xiaokVideoOptions[xiaokId];
   const minimax = /^minimax-h3(?:-max)?$/.test(id);
   const magi = /(?:^|\/\s*)magi-2\.0(?:$|[-/_])/i.test(model.trim());
-  const seedance = /^seedance-2(?:\.0|\.5)?$/.test(id) || Boolean(xiaok) || magi;
+  const genericXiaok = xiaokId.startsWith("jimeng-sd-") && !xiaok;
+  const seedance = /^seedance-2(?:\.0|\.5)?$/.test(id) || Boolean(xiaok) || magi || genericXiaok;
   const grok = id.startsWith("grok-imagine-video");
   const max = id.endsWith("-max");
   const version25 = id.endsWith("2.5");
   const grok15 = grok && id.includes("grok-imagine-video-1.5");
   const native = minimax || seedance;
-  const modes: VideoGenerationMode[] = magi ? ["text"] : native
+  const modes: VideoGenerationMode[] = magi || genericXiaok ? ["text"] : native
     ? max ? ["text", "image", "first_last"] : ["text", "image", "first_last", "reference"]
     : grok15 ? ["image"] : grok ? ["text", "image", "reference", "video"] : ["text"];
   const fixedResolution = native ? model.trim().match(/[-_/](480p|720p|768p|1080p|1k|2k|4k)$/i)?.[1].toLowerCase() : undefined;
   const relay = ctmoaiSeedanceOptions[model.trim().replace(/^models\//i, "").toLowerCase()];
-  const resolutions = fixedResolution ? [fixedResolution.endsWith("k") ? fixedResolution.toUpperCase() : fixedResolution] : magi ? ["720p"] : relay ? relay.resolutions
+  const resolutions = fixedResolution ? [fixedResolution.endsWith("k") ? fixedResolution.toUpperCase() : fixedResolution] : magi || genericXiaok ? ["720p"] : relay ? relay.resolutions
     : xiaok ? xiaok.resolutions : minimax ? max ? ["480p", "768p"] : ["768p", "2K"]
     : seedance ? version25 ? ["480p", "720p", "1080p"] : ["480p", "720p", "1080p", "4K"]
     : grok15 ? ["480p", "720p", "1080p"] : ["480p", "720p"];
-  const durations = magi ? [5] : xiaok ? Array.from({ length: xiaok.maxSeconds - xiaok.minSeconds + 1 }, (_, index) => xiaok.minSeconds + index)
+  const durations = magi || genericXiaok ? [5] : xiaok ? Array.from({ length: xiaok.maxSeconds - xiaok.minSeconds + 1 }, (_, index) => xiaok.minSeconds + index)
     : native ? [...(max || relay?.minSeconds === 5 ? [] : [4]), 5, 8, 10, 12, 15, ...(version25 ? [20, 30] : [])]
     : grok ? mode === "reference" ? [4, 8, 10] : [4, 8, 10, 12, 15] : [4, 8, 12];
-  const ratios = magi ? ["16:9"] : native ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"];
-  const referenceLimit = mode === "text" ? 0 : mode === "first_last" ? 2 : mode === "reference" ? xiaok?.images ?? (version25 ? 30 : native ? 9 : 7) : 1;
+  const ratios = magi || genericXiaok ? ["16:9"] : native ? ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] : ["16:9", "9:16"];
+  const referenceLimit = genericXiaok || magi || mode === "text" ? 0 : mode === "first_last" ? 2 : mode === "reference" ? xiaok?.images ?? (version25 ? 30 : native ? 9 : 7) : 1;
   // Match LevelUpAPI's per-kind and combined limits. Frame modes never take audio or video.
   const mixed = mode === "reference" && native && modes.includes("reference");
   const referenceVideoLimit = mixed ? xiaok?.videos ?? (version25 ? 10 : 3) : 0;
   const referenceAudioLimit = mixed ? xiaok?.audios ?? (version25 ? 10 : 3) : 0;
   const referenceTotalLimit = mixed && !xiaok && !version25 ? 12 : referenceLimit + referenceVideoLimit + referenceAudioLimit;
   const taskTypes: ("auto" | "reference" | "edit" | "extend")[] = xiaok?.editExtend && mode === "reference" ? ["auto", "reference", "edit", "extend"] : [];
-  return { minimax, seedance, grok, grok15, native, xiaok: Boolean(xiaok), modes, resolutions, durations, ratios, referenceLimit, taskTypes,
+  return { minimax, seedance, grok, grok15, native, xiaok: Boolean(xiaok) || genericXiaok, modes, resolutions, durations, ratios, referenceLimit, taskTypes,
     referenceVideoLimit, referenceAudioLimit, referenceTotalLimit,
-    maxPromptCharacters: xiaok?.maxPromptCharacters ?? (magi ? 32000 : 7000),
+    maxPromptCharacters: xiaok?.maxPromptCharacters ?? (magi || genericXiaok ? 32000 : 7000),
     audioRequiresImage: xiaok?.audioRequiresImage ?? false,
     audioRequiresImageVideo: xiaok?.audioRequiresImageVideo ?? false,
     supportsSmartDuration: xiaok?.smartDuration ?? false,
